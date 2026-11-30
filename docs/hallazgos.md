@@ -4,7 +4,7 @@ Esto es lo que probé, lo que esperaba, lo que pasó de verdad y lo que decidí,
 
 Cada vuelta termina con una línea de **virtud** (lo que me dejó) y otra de **coste** (lo que sigue mal o lo que me costó). Los números salen de mi base de datos, de los CSV del repo y de los scripts; cuando un número no se puede reproducir desde el repo, lo digo. Las fechas son de 2026.
 
-Índice rápido: [1](#1-la-hipótesis-frente-a-los-datos-históricos) hipótesis frente a datos · [2](#2-el-hueco-del-segundo-modelo-sep) el segundo modelo · [3](#3-las-citas-protocolo-1-frente-a-protocolo-2-oct) citas · [4](#4-el-auditor-v1-daba-un-veredicto-y-era-ruido-oct) Auditor v1 · [5](#5-el-dashboard-enseñaba-el-veredicto-equivocado) bug de los 39 de 55 · [6](#6-dos-tesis-sobre-el-mismo-score-oct-nov) tesis V1 y V2 · [7](#7-un-auditor-de-dos-partes-prueba-sintética-oct) prototipo de dos partes · [8](#8-el-auditor-v2-en-producción-7-nov) Auditor v2 · [9](#9-el-veredicto-cambia-al-re-analizar) inestabilidad · [10](#10-robustez-copias-y-alertas-sep-nov) robustez · [11](#11-fallos-de-datos-y-de-concurrencia) fallos de datos · [12](#12-un-fallo-en-el-score-de-aceleración-encontrado-al-documentar-el-código-7-nov) score de aceleración · [13](#13-etiquetar-a-mano-lo-que-marca-el-auditor-13-nov) etiquetas a mano · [14](#14-backtest-de-las-ideas-de-la-literatura-16-nov) backtest · [15](#15-nemotron-como-tercer-auditor-una-prueba-16-nov) Nemotron · [16](#16-errores-plantados-cuántos-errores-se-le-escapan-al-sello-17-nov) errores plantados · [17](#17-cobertura-pedirle-al-auditor-todas-las-frases-17-nov) cobertura · [Lo que todavía no sé](#lo-que-todavía-no-sé)
+Índice rápido: [1](#1-la-hipótesis-frente-a-los-datos-históricos) hipótesis frente a datos · [2](#2-el-hueco-del-segundo-modelo-sep) el segundo modelo · [3](#3-las-citas-protocolo-1-frente-a-protocolo-2-oct) citas · [4](#4-el-auditor-v1-daba-un-veredicto-y-era-ruido-oct) Auditor v1 · [5](#5-el-dashboard-enseñaba-el-veredicto-equivocado) bug de los 39 de 55 · [6](#6-dos-tesis-sobre-el-mismo-score-oct-nov) tesis V1 y V2 · [7](#7-un-auditor-de-dos-partes-prueba-sintética-oct) prototipo de dos partes · [8](#8-el-auditor-v2-en-producción-7-nov) Auditor v2 · [9](#9-el-veredicto-cambia-al-re-analizar) inestabilidad · [10](#10-robustez-copias-y-alertas-sep-nov) robustez · [11](#11-fallos-de-datos-y-de-concurrencia) fallos de datos · [12](#12-un-fallo-en-el-score-de-aceleración-encontrado-al-documentar-el-código-7-nov) score de aceleración · [13](#13-etiquetar-a-mano-lo-que-marca-el-auditor-13-nov) etiquetas a mano · [14](#14-backtest-de-las-ideas-de-la-literatura-16-nov) backtest · [15](#15-nemotron-como-tercer-auditor-una-prueba-16-nov) Nemotron · [16](#16-errores-plantados-cuántos-errores-se-le-escapan-al-sello-17-nov) errores plantados · [17](#17-cobertura-pedirle-al-auditor-todas-las-frases-17-nov) cobertura · [18](#18-otros-lectores-para-las-mismas-etiquetas-y-qué-dice-la-literatura-27-nov) otros lectores y literatura · [Lo que todavía no sé](#lo-que-todavía-no-sé)
 
 ---
 
@@ -390,6 +390,31 @@ Mi primera reacción tuvo un tropiezo, y lo cuento. Recordaba haber decidido tol
 
 ---
 
+## 18. Otros lectores para las mismas etiquetas, y qué dice la literatura (27 nov)
+
+**Qué probé.** Tres cosas con los casos ya etiquetados en la vuelta 13 y los avisos de Nemotron de la vuelta 15.
+1. Una segunda lectura ciega de 26 de mis 50 casos (12 cifras y 14 afirmaciones, elegidos por categoría de mi primera etiqueta, no al azar, mezclados y renumerados). La hizo otro LLM. Además, un etiquetador distinto (Opus, sin acceso a ninguna etiqueta previa) leyó los mismos 26.
+2. Un etiquetador Opus, con el texto fuente completo para buscar, para los 10 avisos «contradicha» que solo da Nemotron y 14 de sus 32 afirmaciones «sin respaldo» (elegidas al azar).
+3. Una ronda de literatura sobre verificación de afirmaciones, LLM como juez, LLM con filings de la SEC y evaluación con pocos datos. Cada informe se leyó solo con fuentes primarias, pero algunos tienen secciones y tablas anotadas de forma aproximada y dos preprints de 2026 se leyeron solo en el resumen.
+
+**Qué esperaba.** Que mis etiquetas fueran bastante estables y que las de otros lectores solo difirieran en casos dudosos.
+
+**Qué pasó.**
+- **Acuerdo en los 26 casos:** yo frente al otro LLM, 21 de 26 (kappa 0,76; IC 95 % por bootstrap 0,55–0,94). Yo frente a Opus, 15 de 26 (kappa 0,48; 0,24–0,70). Los tres solo coinciden en 15.
+- **Cifras:** estables (10 o 11 de 12 en todas las parejas). **Afirmaciones:** no hay acuerdo fiable (yo frente a Opus, 5 de 14, kappa 0,14; yo frente al otro LLM, 10 de 14).
+- De las 14 afirmaciones, 8 eran «reales» para mí, 8 para el otro LLM y 4 para Opus. Opus marca además 4 como indecidibles. La muestra no es aleatoria y Opus ve lo mismo que yo vi (la cita y su entorno), pero el 62 % de la vuelta 13 depende del lector y no debo darlo como valor único.
+- **Avisos nuevos de Nemotron (10):** según Opus, 5 eran errores reales que el Auditor original no marcó (4 de cifra o de contexto: el margen bruto del 55,8 % que no existe, los $120 M de crédito que son el tamaño y no lo disponible, una compra del CEO 7 meses antes del ATM y no 10–15 días, y -$1,1 M de ajustes netos frente a -$17,2 M, que es la cifra bruta). 3 eran fallos del Auditor, 1 pedantería y 1 indecidible. Con 10 casos el intervalo del 50 % es 24–76 %.
+- **«Sin respaldo» de Nemotron (14):** 9 estaban en el documento, sobre todo en el bloque de datos estructurados (aceleración, short interest, shelf registration); 3 eran interpretaciones del Detective y solo 2 eran faltas reales (intervalo de las 2: 4–40 %). No sé por qué las marcó.
+- **Literatura (lo que apoya o matiza):** la precisión de los avisos no mide la cobertura, que hay que reportar aparte; el recall del 40–60 % de verificadores con LLM es habitual; el error más frecuente en cifras de filings es el desajuste de contexto, que un chequeo de «la cifra aparece» no detecta; los jueces de familias distintas no tienen errores independientes (la independencia real la da el código); los errores plantados miden «este tipo de alteración» y no el recall real; y con n≈24 no se puede declarar mejor a un auditor. Kim, Muhn y Nikolaev (2024) está retirado en arXiv y no lo cito.
+
+**Qué decidí.** No contar «sin respaldo» en el sello: con esta muestra añadiría sobre todo falsas alarmas. Reportar siempre con intervalo de Wilson y tratar los errores plantados como cota, no como recall. Declarar la fecha de corte de los modelos en cualquier evaluación con LLM sobre datos históricos. Las etiquetas de un LLM se declaran como lectores adicionales y nunca como verdad de referencia.
+
+**Virtud.** Ahora sé que las cifras decididas son estables entre lectores, y que el límite de la fiabilidad está en las afirmaciones, donde el aviso es ambiguo con solo la cita y su entorno.
+
+**Coste.** Sigo sin un segundo etiquetador humano. 26 y 24 casos son pocos, no aleatorios, y un solo modelo (Opus) hizo de tercer lector. Un LLM que etiqueta avisos de LLM no cierra la pregunta de cuántos errores reales deja pasar el sello.
+
+---
+
 ## Lo que todavía no sé
 
 Cada pregunta tiene una forma de medirla.
@@ -397,7 +422,7 @@ Cada pregunta tiene una forma de medirla.
 1. **¿Cuántos errores se le escapan al sello?** La vuelta 13 midió cuántas de sus alarmas son reales (62 % de las afirmaciones, 73 % de las cifras decididas), pero no lo que deja pasar. Habría que etiquetar a mano análisis completos, `VERIFICADO` incluidos, y contar los errores que no avisó.
 2. **¿Reduce errores el Auditor v2 en la práctica?** La vuelta 16 midió que deja pasar cerca de la mitad de los errores de dirección plantados y que la cobertura es el principal hueco. Falta medirlo con errores naturales y con plantas elegidas sin depender de ningún auditor.
 3. **¿Qué parte de la inestabilidad del veredicto es ruido del modelo?** Re-analizar la misma empresa N veces con los mismos datos y el mismo protocolo, y contar cuánto cambia. Hoy tengo 8 pares del mismo protocolo, con datos posiblemente distintos.
-4. **¿Debe el sello avisar por afirmaciones sin respaldo?** Mirando, sobre los análisis ya verificados, cuántas afirmaciones sin respaldo hay y cuántas eran errores reales.
+4. **¿Debe el sello avisar por afirmaciones sin respaldo?** Con una muestra de 14 avisos de Nemotron, Opus decidió que 9 sí estaban en el documento y solo 2 eran faltas reales ([vuelta 18](#18-otros-lectores-para-las-mismas-etiquetas-y-qué-dice-la-literatura-27-nov)); por eso sigo sin contarlas. Falta repetirlo sobre los análisis ya verificados y con más de un lector humano.
 5. **¿Aporta algo un modelo mayor como Detective?** Sonnet en unas decenas de empresas, contra Haiku, con la misma vara de citas con soporte y desacuerdo.
 6. **¿Bate la señal al mercado cuando se resuelve el sesgo de supervivencia?** Con datos que conserven las empresas deslistadas, un grupo de control (empresas parecidas sin cluster) y el análisis guardado en el repo con su script.
 7. **¿Hay diferencia entre la tesis V1 y la V2?** Hay que esperar: medianas de exceso a 12 y 24 meses frente al IWM, con intervalo por bootstrap. Con unas decenas de candidatas por brazo, solo se verían diferencias enormes.
