@@ -4,11 +4,13 @@
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**Un sistema de LLM que analiza small caps de EE. UU. con documentos de la SEC y no se fía de sí mismo.** Dos modelos analizan cada empresa a ciegas, un programa comprueba que cada cita existe en el documento original y un Auditor cruzado sella cada análisis. Lo que no funciona está medido y publicado.
+**Un sistema de LLM que lee los informes de la SEC de small caps de EE. UU. y comprueba con código cada cita.** Dos modelos analizan cada empresa a ciegas, un programa comprueba que cada cita existe en el documento original y un Auditor cruzado sella cada análisis.
 
 [Las vueltas del proyecto, con sus fallos](docs/hallazgos.md) · [Límites](docs/limitaciones.md) · [Cómo arrancarlo](docs/arranque.md)
 
 ![Demostración del dashboard: candidatas con el voto de cada modelo, ficha con citas verificadas y sellos del Auditor](docs/demo.gif)
+
+Lo construí como inversor, después de más de diez años en los mercados: quería una herramienta que leyera por mí los informes que no tengo tiempo de leer, y que me dijera cuánto fiarme de lo que cuenta.
 
 ## Qué hace
 
@@ -20,6 +22,12 @@
 
 Hasta hoy: 187 análisis en 64 empresas, 348 llamadas a modelos y unos 3,7 $ de gasto total. Python, PostgreSQL con pgvector, LangGraph, FastAPI, Streamlit, Docker Compose y 346 tests que corren sin red ni claves.
 
+## Arquitectura
+
+![Arquitectura: de los datos de la SEC a la candidata con sus votos y sellos](docs/architecture.svg)
+
+Alrededor del pipeline hay un orquestador que hace una pasada cada 48 horas y solo analiza empresas con datos nuevos, control de la cuota gratuita de Gemini, registro de coste y latencia de cada llamada, alertas por Telegram cuando algo se degrada y copias de seguridad que se verifican leyéndolas de vuelta. Detalle en [operacion.md](docs/operacion.md).
+
 ## Lo que está medido, y lo que no
 
 | Pregunta | Lo que sé hoy | Dónde |
@@ -30,24 +38,7 @@ Hasta hoy: 187 análisis en 64 empresas, 348 llamadas a modelos y unos 3,7 $ de 
 | ¿Es fiable el sello del Auditor? | En parte. Etiqueté a mano 24 afirmaciones que el Auditor dio por contradichas: 15 eran errores reales (62 %), 8 eran fallos del Auditor y 1 una pedantería. De 26 cifras marcadas por el código pude decidir 15, y 11 eran errores reales; las otras 11 no pude decidirlas ni con los datos delante. Muestra pequeña y un solo etiquetador. Lo que no he medido es cuántos errores se le escapan a un `VERIFICADO`, y el resultado depende demasiado de qué modelo audita. | [limitaciones.md](docs/limitaciones.md) |
 | ¿La selección bate al mercado? | **No hay evidencia de que lo haga.** En 1.077 clusters de compras desde 2018, el exceso mediano frente al IWM fue de -11 % a 12 meses, igual que con fechas al azar, y es un techo por sesgo de supervivencia. Es una herramienta de investigación, no un consejo de inversión. | [hallazgos.md, vueltas 1 y 14](docs/hallazgos.md) |
 
-Este proyecto no es un selector de acciones. Es un sistema de LLM donde cada afirmación se puede comprobar, y donde he medido lo que falla en vez de esconderlo. Lo construí como inversor, después de más de diez años en los mercados: quería una herramienta que leyera por mí los informes que no tengo tiempo de leer, y que me dijera cuánto fiarme de lo que cuenta.
-
-## Por qué es distinto
-
-- **Votos ciegos.** Dos modelos de familias distintas analizan la misma empresa por separado. El veredicto son sus dos votos, y el desacuerdo se ve.
-- **Citas verificadas por código.** Una cita traducida, parafraseada o inventada no cuenta como respaldo. Lo decide un programa, sin otro modelo de por medio.
-- **Un Auditor que verifica.** Una parte es código (busca cada cifra de la tesis en el texto) y otra es el modelo, acotado: solo puede absolver una cifra si enseña un cálculo cuyos operandos están en el documento.
-- **Los fallos, documentados.** Cada cambio de diseño viene de una medición, incluidas las que salieron mal: [dieciocho vueltas, con sus números](docs/hallazgos.md).
-
-![Candidatas con el voto de cada Detective y su sello](docs/capturas/candidatas.png)
-
-![Lo que encontró el Auditor en un análisis: una afirmación contradicha por el texto y riesgos omitidos, cada uno con su cita](docs/capturas/sellos.png)
-
-## Arquitectura
-
-![Arquitectura: de los datos de la SEC a la candidata con sus votos y sellos](docs/architecture.svg)
-
-Alrededor del pipeline hay un orquestador que hace una pasada cada 48 horas y solo analiza empresas con datos nuevos, control de la cuota gratuita de Gemini, registro de coste y latencia de cada llamada, alertas por Telegram cuando algo se degrada y copias de seguridad que se verifican leyéndolas de vuelta. Detalle en [operacion.md](docs/operacion.md).
+Es una herramienta de investigación, no un selector de acciones.
 
 ## Cómo arrancarlo
 
