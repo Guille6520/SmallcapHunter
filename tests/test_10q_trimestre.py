@@ -262,6 +262,72 @@ def test_las_auditorias_pendientes_excluyen_las_de_otro_documento():
     assert "limit 1) <= u.fecha_analisis, true)" in bd.ejecutadas[0][0]
 
 
+# ---------- cada trimestre se identifica por su cierre, no por la etiqueta fiscal ----------
+
+def _dato(inicio, fin, valor, fy, fp, presentado, form="10-Q"):
+    return {"start": inicio, "end": fin, "val": valor, "form": form, "fy": fy, "fp": fp, "filed": presentado}
+
+
+SEP25 = ("2025-07-01", "2025-09-30")
+SEP26 = ("2026-07-01", "2026-09-30")
+
+
+def _facts(**etiquetas):
+    return {"facts": {"us-gaap": {k: {"units": {"USD": v}} for k, v in etiquetas.items()}}}
+
+
+def _resumen(facts):
+    return [(t["fecha_fin"].isoformat(), t["anio_fiscal"], t["trimestre"], t["revenue"])
+            for t in enriquecedor_xbrl.construir_trimestres(facts, 12)]
+
+
+def test_la_comparativa_no_borra_el_trimestre_del_anio_anterior():
+    """El fallo del 22-dic: los dos septiembres salían como 2026 T3 y se perdía uno."""
+    facts = _facts(Revenues=[_dato(*SEP25, 100, 2025, "Q3", "2025-11-05"),
+                             _dato(*SEP25, 104, 2026, "Q3", "2026-11-05"),
+                             _dato(*SEP26, 130, 2026, "Q3", "2026-11-05")])
+    # El valor es el reexpresado; la etiqueta, la de su propio informe.
+    assert _resumen(facts) == [("2026-09-30", 2026, 3, 130), ("2025-09-30", 2025, 3, 104)]
+
+
+def test_la_etiqueta_se_busca_en_todas_las_series_de_ventas():
+    """OI: la etiqueta prioritaria solo trae el trimestre viejo como comparativa."""
+    facts = _facts(RevenueFromContractWithCustomerExcludingAssessedTax=[_dato(*SEP25, 100, 2026, "Q3", "2026-11-05")],
+                   Revenues=[_dato(*SEP25, 100, 2025, "Q3", "2025-11-05")])
+    assert _resumen(facts) == [("2025-09-30", 2025, 3, 100)]
+
+
+def test_si_solo_existe_como_comparativa_se_le_resta_el_anio():
+    facts = _facts(Revenues=[_dato(*SEP25, 100, 2026, "Q3", "2026-11-05")])
+    assert _resumen(facts) == [("2025-09-30", 2025, 3, 100)]
+
+
+def test_el_mismo_cierre_fechado_de_dos_maneras_es_un_trimestre():
+    facts = _facts(Revenues=[_dato("2025-07-01", "2025-09-30", 100, 2025, "Q3", "2025-11-05"),
+                             _dato("2025-07-01", "2025-10-01", 101, 2026, "Q3", "2026-11-05")])
+    assert _resumen(facts) == [("2025-10-01", 2025, 3, 101)]
+
+
+def _guardar(monkeypatch, guardadas, fecha_fin):
+    llamadas = []
+    monkeypatch.setattr(enriquecedor_xbrl, "execute_values", lambda cur, sql, filas: llamadas.append((sql, filas)))
+    enriquecedor_xbrl.guardar_trimestres(_BD(filas=[(g,) for g in guardadas]), 7, [
+        {"anio_fiscal": 2026, "trimestre": 2, "fecha_inicio": date(2026, 4, 1), "fecha_fin": fecha_fin}])
+    return llamadas[0]
+
+
+def test_se_guarda_por_fecha_de_cierre_y_sin_tocar_el_texto(monkeypatch):
+    sql, filas = _guardar(monkeypatch, [], JUNIO)
+    assert "on conflict (empresa_id, fecha_fin)" in sql
+    assert "texto_mda" not in sql and "embedding" not in sql
+    assert filas[0][4] == JUNIO
+
+
+def test_si_el_trimestre_ya_esta_con_otra_fecha_cercana_no_se_duplica(monkeypatch):
+    _, filas = _guardar(monkeypatch, [JUNIO - timedelta(days=2), JUNIO - timedelta(days=91)], JUNIO)
+    assert filas[0][4] == JUNIO - timedelta(days=2)
+
+
 # ---------- la comprobación de cada pasada ----------
 
 TEXTO_SEP = ("For the three months ended September 30, 2026 and 2025, net sales rose. "

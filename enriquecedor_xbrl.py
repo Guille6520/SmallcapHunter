@@ -39,7 +39,7 @@ import requests
 import psycopg2
 from psycopg2.extras import execute_values
 
-from ingesta_10q import asegurar_columnas
+from ingesta_10q import TOLERANCIA_CIERRE_DIAS, asegurar_columnas
 from normalizar import normalizar_cik
 from dotenv import load_dotenv
 
@@ -373,6 +373,57 @@ def fecha_a_trimestre(fecha_str: str) -> tuple:
         return None, None
 
 
+def etiquetas_fiscales(facts: dict, etiquetas: list) -> dict:
+    """
+    El año y trimestre fiscal de cada cierre: {fecha_fin: (anio, trimestre)}.
+
+    En companyfacts, 'fy' y 'fp' no describen el dato sino el INFORME que lo
+    publica. Septiembre de 2025 sale en su 10-Q (fy 2025) y otra vez, como
+    comparativa, en el de 2026 (fy 2026). Por eso uso el primer informe que lo
+    publicó, mirando todas las etiquetas a la vez: una empresa que cambia de
+    etiqueta republica los trimestres viejos bajo la nueva.
+
+    Si ni el primero es el suyo (salió a bolsa después), llega un año tarde o
+    más: le resto esos años.
+    """
+    us_gaap = facts.get("facts", {}).get("us-gaap", {})
+    primeros = {}
+    for etiqueta in etiquetas:
+        for d in us_gaap.get(etiqueta, {}).get("units", {}).get("USD", []):
+            if d.get("form") not in ("10-Q", "10-K") or not _es_trimestral(d):
+                continue
+            previo = primeros.get(d["end"])
+            if previo is None or (d.get("filed") or "9999") < (previo.get("filed") or "9999"):
+                primeros[d["end"]] = d
+
+    resultado = {}
+    for fin, d in primeros.items():
+        trimestre = {"Q1": 1, "Q2": 2, "Q3": 3, "Q4": 4}.get(d.get("fp"))
+        if not d.get("fy") or not trimestre:
+            continue
+        retraso = 0
+        if d.get("filed"):
+            retraso = round((date.fromisoformat(d["filed"]) - date.fromisoformat(fin)).days / 365)
+        resultado[fin] = (d["fy"] - retraso, trimestre)
+    return resultado
+
+
+def _sin_cierres_repetidos(serie: dict) -> list:
+    """
+    Las fechas de cierre, de la más reciente a la más antigua. Si dos distan
+    unos días son el mismo trimestre fechado de dos maneras (30 de septiembre
+    y 1 de octubre): me quedo con la del informe más nuevo.
+    """
+    fechas = []
+    for fin in sorted(serie, reverse=True):
+        cerca = fechas and (date.fromisoformat(fechas[-1]) - date.fromisoformat(fin)).days <= TOLERANCIA_CIERRE_DIAS
+        if not cerca:
+            fechas.append(fin)
+        elif (serie[fin].get("filed") or "") > (serie[fechas[-1]].get("filed") or ""):
+            fechas[-1] = fin
+    return fechas
+
+
 def construir_trimestres(facts: dict, ventana: int) -> list:
     """
     Construye una lista de dicts con las métricas por trimestre.
@@ -399,21 +450,16 @@ def construir_trimestres(facts: dict, ventana: int) -> list:
     if not series.get("revenue"):
         return []
 
-    fechas = sorted(series["revenue"].keys(), reverse=True)[:ventana]
+    fechas = _sin_cierres_repetidos(series["revenue"])[:ventana]
+    fiscales = etiquetas_fiscales(facts, XBRL_CAMPOS["revenue"])
 
     trimestres = []
     for fecha_fin in fechas:
         entrada_rev = series["revenue"].get(fecha_fin, {})
 
-        # Uso el año y trimestre fiscal REALES que da la SEC en los campos
-        # 'fy' y 'fp'. Solo caigo en la inferencia por mes si faltan, que
-        # es raro en filings modernos.
-        anio = entrada_rev.get("fy")
-        fp = entrada_rev.get("fp")  # "Q1", "Q2", "Q3"
-        trimestre = {"Q1": 1, "Q2": 2, "Q3": 3, "Q4": 4}.get(fp)
-
-        if not anio or not trimestre:
-            anio, trimestre = fecha_a_trimestre(fecha_fin)
+        # Son una etiqueta para leer, no la identidad de la fila (esa es
+        # fecha_fin). Caigo en la inferencia por mes si la SEC no los da.
+        anio, trimestre = fiscales.get(fecha_fin) or fecha_a_trimestre(fecha_fin)
         if not anio or not trimestre:
             continue
 
@@ -503,50 +549,71 @@ def tiene_trimestre_reciente(trimestres: list, meses_max: int = 9) -> bool:
     return diferencia_meses <= meses_max
 
 
+def asegurar_clave_cierre(conn):
+    """
+    Paso a (empresa_id, fecha_fin) la clave única de una base creada con el
+    schema anterior, que usaba (empresa_id, anio_fiscal, trimestre). Antes
+    quito los trimestres repetidos: de dos filas con el mismo cierre (o a
+    pocos días) conservo la que tiene texto y, si no, la más nueva.
+    """
+    cur = conn.cursor()
+    try:
+        cur.execute("select 1 from pg_constraint where conname = 'metricas_trimestrales_cierre_key' "
+                    "and conrelid = 'metricas_trimestrales'::regclass")
+        if not cur.fetchone():
+            cur.execute(
+                """
+                delete from metricas_trimestrales a using metricas_trimestrales b
+                where a.empresa_id = b.empresa_id and a.id <> b.id
+                  and abs(a.fecha_fin - b.fecha_fin) <= %s
+                  and (b.texto_mda is not null, b.id) > (a.texto_mda is not null, a.id)
+                """, (TOLERANCIA_CIERRE_DIAS,))
+            log.info(f"Trimestres repetidos eliminados: {cur.rowcount}")
+            cur.execute(
+                """
+                alter table metricas_trimestrales
+                    alter column fecha_fin set not null,
+                    drop constraint if exists metricas_trimestrales_empresa_id_anio_fiscal_trimestre_key,
+                    add constraint metricas_trimestrales_cierre_key unique (empresa_id, fecha_fin)
+                """)
+        conn.commit()
+    finally:
+        cur.close()
+
+
 def guardar_trimestres(conn, empresa_id: int, trimestres: list) -> int:
     """
     Inserta los trimestres en metricas_trimestrales.
     on conflict do update para actualizar si la SEC corrige datos históricos
     (pasa cuando una empresa presenta una enmienda al 10-Q).
 
-    Antes de insertar deduplico por (anio_fiscal, trimestre). A veces la
-    SEC da dos entradas para el mismo periodo fiscal — por ejemplo si la
-    empresa cambió de año fiscal a mitad de camino, o hay una reexpresión
-    que mi extractor no fusionó del todo. PostgreSQL no permite que un
-    mismo insert con on conflict do update toque la misma fila dos veces,
-    así que si no deduplico aquí, la sentencia entera falla y pierdo el
-    lote completo en vez de solo el trimestre problemático.
+    La fila se identifica por su fecha de cierre, que no cambia nunca. Antes
+    era por año y trimestre fiscal, y esas etiquetas se mueven: al llegar el
+    10-Q de septiembre de 2026, el de 2025 heredaba su etiqueta y uno de los
+    dos se perdía.
+
+    Si ya tengo ese trimestre con la fecha a unos días de distancia, respeto
+    la que hay: así no aparece dos veces.
     """
     if not trimestres:
         return 0
 
-    # Deduplico quedándome con la última aparición de cada (anio, trimestre).
-    # La lista viene ordenada de más reciente a más antigua (ver
-    # construir_trimestres), así que la PRIMERA aparición es la más fiable —
-    # invierto el criterio y me quedo con esa.
-    vistos = {}
-    for t in trimestres:
-        clave = (t["anio_fiscal"], t["trimestre"])
-        if clave not in vistos:
-            vistos[clave] = t
-    trimestres_dedup = list(vistos.values())
-
-    duplicados_descartados = len(trimestres) - len(trimestres_dedup)
-    if duplicados_descartados > 0:
-        log.warning(
-            f"Empresa {empresa_id}: descartados {duplicados_descartados} "
-            f"trimestres duplicados (mismo año/trimestre fiscal)"
-        )
-
     cur = conn.cursor()
     try:
+        cur.execute("select fecha_fin from metricas_trimestrales where empresa_id = %s", (empresa_id,))
+        guardadas = [f for (f,) in cur.fetchall()]
+
+        def cierre(fecha):
+            cercanas = [g for g in guardadas if abs((g - fecha).days) <= TOLERANCIA_CIERRE_DIAS]
+            return min(cercanas, key=lambda g: abs((g - fecha).days), default=fecha)
+
         filas = [
             (
                 empresa_id,
                 t["anio_fiscal"],
                 t["trimestre"],
                 t.get("fecha_inicio"),
-                t.get("fecha_fin"),
+                cierre(t["fecha_fin"]),
                 t.get("revenue"),
                 t.get("gross_profit"),
                 t.get("net_income"),
@@ -554,7 +621,7 @@ def guardar_trimestres(conn, empresa_id: int, trimestres: list) -> int:
                 t.get("accounts_receivable"),
                 t.get("shares_outstanding"),
             )
-            for t in trimestres_dedup
+            for t in trimestres
         ]
 
         execute_values(
@@ -568,10 +635,11 @@ def guardar_trimestres(conn, empresa_id: int, trimestres: list) -> int:
                 shares_outstanding
             )
             values %s
-            on conflict (empresa_id, anio_fiscal, trimestre)
+            on conflict (empresa_id, fecha_fin)
             do update set
+                anio_fiscal         = EXCLUDED.anio_fiscal,
+                trimestre           = EXCLUDED.trimestre,
                 fecha_inicio        = EXCLUDED.fecha_inicio,
-                fecha_fin           = EXCLUDED.fecha_fin,
                 revenue             = EXCLUDED.revenue,
                 gross_profit        = EXCLUDED.gross_profit,
                 net_income          = EXCLUDED.net_income,
@@ -793,6 +861,7 @@ def main():
 
     try:
         asegurar_columnas(conn)
+        asegurar_clave_cierre(conn)
         if args.cik:
             # Modo debug: proceso solo una empresa.
             # Normalizo el CIK con la misma regla que el loader para

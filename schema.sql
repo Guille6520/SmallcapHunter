@@ -154,10 +154,12 @@ create table metricas_trimestrales (
     -- Periodo fiscal, no calendario. Q1 de Apple es enero-marzo
     -- pero el Q1 de muchas otras empieza en octubre. Uso año y trimestre
     -- fiscal para evitar confusiones al comparar entre empresas.
+    -- Son solo una etiqueta para leer: lo que identifica el trimestre es
+    -- fecha_fin (ver la clave única de abajo).
     anio_fiscal integer not null,
     trimestre   integer not null check (trimestre between 1 and 4),
     fecha_inicio date,
-    fecha_fin    date,
+    fecha_fin    date not null,
 
     -- Revenue bruto. Lo que busco no es que sea alto sino que la tasa
     -- de crecimiento esté subiendo trimestre a trimestre. El crecimiento
@@ -221,10 +223,12 @@ create table metricas_trimestrales (
     -- contexto adicional (ver embeddings.py).
     embedding           vector(1536),
 
-    unique (empresa_id, anio_fiscal, trimestre)
+    -- Por fecha de cierre y no por año y trimestre fiscal: la SEC etiqueta
+    -- cada dato con el año del informe que lo publica, así que el mismo
+    -- trimestre cambia de etiqueta al salir como comparativa del siguiente.
+    constraint metricas_trimestrales_cierre_key unique (empresa_id, fecha_fin)
 );
 
-create index on metricas_trimestrales (empresa_id, anio_fiscal, trimestre);
 -- Sin este índice pgvector hace full scan. Con miles de trimestres
 -- históricos eso es inaceptable. ivfflat con lists=100 es el punto
 -- de equilibrio entre velocidad y precisión para este volumen.

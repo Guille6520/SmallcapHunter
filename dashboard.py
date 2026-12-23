@@ -764,7 +764,7 @@ def vista_empresa(ticker: str):
             from metricas_trimestrales mt
             join empresas e on e.id = mt.empresa_id
             where e.ticker = %s and revenue is not null
-            order by anio_fiscal, mt.trimestre
+            order by mt.fecha_fin
             """,
             (ticker,)
         )
