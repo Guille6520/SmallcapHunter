@@ -336,7 +336,9 @@ def obtener_candidatas_finales(conn, ticker: str = None) -> list:
     try:
         if ticker:
             cur.execute(
-                "select id, cik, ticker from empresas where ticker = %s", (ticker,)
+                "select id, cik, ticker from empresas where ticker = %s "
+                "order by activa desc, (select max(i.fecha_transaccion) from insider_transactions i "
+                "where i.empresa_id = empresas.id) desc nulls last, id desc limit 1", (ticker,)
             )
         else:
             cur.execute("select valor from configuracion where clave = 'score_minimo_llm'")

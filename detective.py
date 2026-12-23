@@ -159,10 +159,17 @@ def obtener_contexto_empresa(conn, ticker: str) -> dict:
     """
     cur = conn.cursor()
     try:
+        # Un ticker se reutiliza: SMRT fue Stein Mart y hoy es SmartRent, y las
+        # dos están en la base. Me quedo con la activa. Si las dos lo están (la
+        # antigua no siempre se da de baja), con la que tiene insiders más recientes.
         cur.execute(
             """
             select e.id, e.nombre, e.sector, e.market_cap_usd, e.bolsa
             from empresas e where e.ticker = %s
+            order by e.activa desc,
+                     (select max(i.fecha_transaccion) from insider_transactions i
+                      where i.empresa_id = e.id) desc nulls last,
+                     e.id desc limit 1
             """,
             (ticker,)
         )

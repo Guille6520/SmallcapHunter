@@ -203,11 +203,11 @@ def construir_contexto_chat(conn, ticker: str) -> str:
     veredictos = query_df(
         """
         select a.modelo_llm, a.veredicto, a.fecha_analisis, a.respuesta_llm
-        from auditorias a join empresas e on e.id = a.empresa_id
-        where e.ticker = %s and a.veredicto is not null and a.respuesta_llm ? 'veredicto_preliminar'
+        from auditorias a
+        where a.empresa_id = %s and a.veredicto is not null and a.respuesta_llm ? 'veredicto_preliminar'
         order by a.fecha_analisis desc limit 6
         """,
-        (ticker,)
+        (contexto["empresa_id"],)
     )
     resumen_veredictos = "\n".join(
         f"- {r.modelo_llm} ({r.fecha_analisis:%Y-%m-%d}): {r.veredicto}"
@@ -762,11 +762,10 @@ def vista_empresa(ticker: str):
             """
             select mt.fecha_fin, revenue, gross_profit
             from metricas_trimestrales mt
-            join empresas e on e.id = mt.empresa_id
-            where e.ticker = %s and revenue is not null
+            where mt.empresa_id = %s and revenue is not null
             order by mt.fecha_fin
             """,
-            (ticker,)
+            (contexto["empresa_id"],)
         )
         if serie.empty:
             st.info("Sin métricas trimestrales para esta empresa.")
@@ -805,22 +804,22 @@ def vista_empresa(ticker: str):
         """
         select a.id, a.modelo_llm, a.veredicto, a.fecha_analisis,
                a.respuesta_llm, a.verificacion_citas
-        from auditorias a join empresas e on e.id = a.empresa_id
-        where e.ticker = %s and a.veredicto is not null
+        from auditorias a
+        where a.empresa_id = %s and a.veredicto is not null
         order by a.fecha_analisis desc
         """,
-        (ticker,)
+        (contexto["empresa_id"],)
     )
     # El sello del Auditor de cada análisis (el más reciente si hay varios)
     asegurar_esquema_verificaciones(conectar_db())
     sellos = query_df(
         """
         select v.detective_auditoria_id, v.modelo_auditor, v.sello, v.resumen
-        from verificaciones v join empresas e on e.id = v.empresa_id
-        where e.ticker = %s and v.version_auditor = %s
+        from verificaciones v
+        where v.empresa_id = %s and v.version_auditor = %s
         order by v.fecha desc
         """,
-        (ticker, VERSION_AUDITOR)
+        (contexto["empresa_id"], VERSION_AUDITOR)
     )
     sello_de = {}
     for s in sellos.itertuples():
