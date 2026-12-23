@@ -640,7 +640,7 @@ def llamar_nemotron(prompt: str) -> str:
     Llamo a Nemotron por la API de NVIDIA (compatible con OpenAI). Es un proveedor
     OPCIONAL y apagado por defecto: ni el Detective ni el Auditor lo usan salvo que se
     pida el modelo "nemotron" a mano. Existe porque en las pruebas de nov-2026
-    (docs/hallazgos.md, vuelta 15) funcionó como tercer auditor: 50 de 50 respuestas
+    (docs/registro-experimentos.md, 16 nov) funcionó como tercer auditor: 50 de 50 respuestas
     con JSON válido y 92 % de citas con soporte. Un Nemotron anterior, vía OpenRouter,
     se retiró en sep-2026 por JSON roto y errores 429/503: esa tasa de fallo se sigue
     midiendo en llm_calls como la de cualquier otro modelo.

@@ -171,6 +171,6 @@ Hay una vista opcional, de uso personal y **apagada por defecto**, que no se mue
 ├── experimento_auditor.py         # separó el sesgo del Auditor v1 de la calidad de cada Detective
 ├── validadas_historicas.csv  resultados_*.csv
 │
-├── docs/                          # architecture.svg, demo.gif, capturas/, hallazgos.md, evaluacion-citas.md
-└── tests/                         # 346 tests offline (ver abajo)
+├── docs/                          # architecture.svg, demo.gif, capturas/, hallazgos.md, registro-experimentos.md...
+└── tests/                         # 394 tests offline (ver abajo)
 ```
