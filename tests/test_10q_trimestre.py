@@ -328,6 +328,45 @@ def test_si_el_trimestre_ya_esta_con_otra_fecha_cercana_no_se_duplica(monkeypatc
     assert filas[0][4] == JUNIO - timedelta(days=2)
 
 
+# ---------- si la carga falla, el script no puede terminar como si nada ----------
+
+@pytest.mark.parametrize("fallan, cae_la_base, codigo, procesadas", [
+    (0, False, None, 10),
+    (1, False, None, 10),      # un fallo suelto no tumba el paso
+    (5, False, 1, 10),
+    (1, True, 1, 1),           # sin conexión, no sigue con las demás
+])
+def test_el_codigo_de_salida_dice_si_la_carga_fallo(monkeypatch, fallan, cae_la_base, codigo, procesadas):
+    bd = _BD()
+    bd.closed = 0
+    bd.close = lambda: None
+    vistas = []
+
+    def enriquecer(conn, empresa_id, cik, ventana):
+        vistas.append(empresa_id)
+        if empresa_id < fallan:
+            bd.closed = int(cae_la_base)
+            raise RuntimeError("fallo")
+        return "ok:12"
+
+    monkeypatch.setattr("sys.argv", ["enriquecedor_xbrl.py"])
+    monkeypatch.setattr(enriquecedor_xbrl, "conectar_db", lambda: bd)
+    monkeypatch.setattr(enriquecedor_xbrl, "asegurar_columnas", lambda c: None)
+    monkeypatch.setattr(enriquecedor_xbrl, "asegurar_clave_cierre", lambda c: None)
+    monkeypatch.setattr(enriquecedor_xbrl, "obtener_empresas_pendientes",
+                        lambda *a: [(i, str(i), f"T{i}", "") for i in range(10)])
+    monkeypatch.setattr(enriquecedor_xbrl, "enriquecer_empresa", enriquecer)
+    monkeypatch.setattr(enriquecedor_xbrl.time, "sleep", lambda s: None)
+
+    if codigo is None:
+        enriquecedor_xbrl.main()
+    else:
+        with pytest.raises(SystemExit) as salida:
+            enriquecedor_xbrl.main()
+        assert salida.value.code == codigo
+    assert len(vistas) == procesadas
+
+
 # ---------- la comprobación de cada pasada ----------
 
 TEXTO_SEP = ("For the three months ended September 30, 2026 and 2025, net sales rose. "

@@ -82,6 +82,9 @@ SEC_HEADERS = {
 # Con miles de empresas el backfill tarda horas — es lo esperado.
 PAUSA_ENTRE_REQUESTS = 0.13
 
+# Por encima de esta parte de empresas con error, la ejecución cuenta como fallida.
+MAX_FRACCION_ERRORES = 0.2
+
 
 # Mapa de etiquetas XBRL a los campos de mi tabla.
 # La API de la SEC devuelve los datos bajo el namespace us-gaap.
@@ -909,7 +912,11 @@ def main():
             except Exception as e:
                 log.error(f"Error procesando {ticker} (CIK {cik}): {e}")
                 contadores["error"] += 1
-                # No paro el proceso completo por un error individual
+                # No paro el proceso completo por un error individual, pero sin
+                # base no hay nada que hacer con las que quedan.
+                if conn.closed:
+                    log.error(f"Se perdió la conexión con la base en {i} de {len(empresas)}: paro")
+                    break
                 continue
 
         log.info(
@@ -920,6 +927,11 @@ def main():
             f"  Sin trimestres:  {contadores['sin_trimestres']}\n"
             f"  Errores:         {contadores['error']}"
         )
+
+        # Que el orquestador se entere: si terminara con código 0 daría el paso
+        # por bueno (23-dic: 3.254 errores de 3.342 y «terminado»).
+        if conn.closed or contadores["error"] > len(empresas) * MAX_FRACCION_ERRORES:
+            raise SystemExit(1)
 
     finally:
         conn.close()
