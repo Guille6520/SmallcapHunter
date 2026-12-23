@@ -760,7 +760,7 @@ def vista_empresa(ticker: str):
         st.markdown("##### Revenue trimestral")
         serie = query_df(
             """
-            select anio_fiscal || ' Q' || trimestre as trimestre, revenue, gross_profit
+            select mt.fecha_fin, revenue, gross_profit
             from metricas_trimestrales mt
             join empresas e on e.id = mt.empresa_id
             where e.ticker = %s and revenue is not null
@@ -771,14 +771,14 @@ def vista_empresa(ticker: str):
         if serie.empty:
             st.info("Sin métricas trimestrales para esta empresa.")
         else:
-            st.bar_chart(serie.set_index("trimestre")["revenue"])
+            mostrar_grafico(grafico_por_cierre(serie, "revenue"))
             con_margen = serie.dropna(subset=["gross_profit"]).copy()
             if not con_margen.empty:
                 con_margen["margen bruto %"] = (
                     100 * con_margen["gross_profit"] / con_margen["revenue"]
                 ).round(1)
                 st.markdown("##### Margen bruto (%)")
-                st.line_chart(con_margen.set_index("trimestre")["margen bruto %"])
+                mostrar_grafico(grafico_por_cierre(con_margen, "margen bruto %", linea=True))
 
     with der:
         st.markdown("##### Compras de insiders (últimas 10)")
@@ -936,6 +936,27 @@ def _estilo(grafico: alt.Chart, alto: int = None) -> alt.Chart:
         )
         .configure_legend(labelColor="#8a8984", titleColor="#8a8984", labelFontSize=12, symbolType="square")
     )
+
+
+def grafico_por_cierre(serie: pd.DataFrame, campo: str, linea: bool = False) -> alt.Chart:
+    """Un valor por trimestre, colocado por su fecha de cierre. Uso la fecha
+    completa y no el año y trimestre fiscal: la SEC repite a veces ese nombre
+    en dos trimestres, y sus barras se sumarían. En el eje se lee «sep 2025»."""
+    datos = pd.DataFrame({
+        "cierre": pd.to_datetime(serie["fecha_fin"]).dt.strftime("%Y-%m-%d"),
+        "valor": serie[campo].astype(float),
+    })
+    meses = "['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic']"
+    base = alt.Chart(datos).encode(
+        x=alt.X("cierre:O", title=None, axis=alt.Axis(
+            labelExpr=f"{meses}[+split(datum.value, '-')[1] - 1] + ' ' + split(datum.value, '-')[0]",
+            labelAngle=-90, labelOverlap=True)),
+        y=alt.Y("valor:Q", title=None, axis=alt.Axis(format="~s")),
+        tooltip=[alt.Tooltip("cierre:N", title="cierre"), alt.Tooltip("valor:Q", title=campo, format=",")],
+    )
+    if linea:
+        return base.mark_line(strokeWidth=2, color="#2a78d6", point=True)
+    return base.mark_bar(color="#2a78d6")
 
 
 def mostrar_grafico(grafico: alt.Chart, alto: int = 240):
