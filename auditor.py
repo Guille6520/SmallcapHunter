@@ -94,7 +94,7 @@ def obtener_analisis_detective(conn, empresa_id: int, modelo_detective: str = No
         cur.execute(
             """
             select distinct on (modelo_llm)
-                   id, modelo_llm, respuesta_llm, verificacion_citas
+                   id, modelo_llm, respuesta_llm, fecha_analisis
             from auditorias
             where empresa_id = %s
               and modelo_llm = any(%s)
@@ -114,6 +114,15 @@ def ya_auditado_por(conn, detective_auditoria_id: int, modelo_auditor: str) -> b
     actual del Auditor), para no duplicar trabajo (y coste de API) si se relanza el
     script. Las auditorías de la v1 no cuentan: eran otra cosa."""
     return verificaciones.ya_verificado(conn, detective_auditoria_id, modelo_auditor)
+
+
+def documento_cambiado(contexto: dict, fecha_analisis) -> bool:
+    """¿Entró otro 10-Q después de escribirse el análisis? Entonces la base ya no tiene
+    el texto que leyó el Detective, y comprobar contra el nuevo da avisos falsos: una
+    cifra correcta del trimestre pasado sale como contradicha. Sin fecha del texto (filas
+    anteriores a la columna) no puedo saberlo y no bloqueo."""
+    fecha_texto = contexto.get("texto_mda_fecha")
+    return bool(fecha_texto and fecha_analisis and fecha_texto > fecha_analisis)
 
 
 def tesis_a_revisar(respuesta_detective: dict) -> str:
@@ -197,7 +206,7 @@ def ejecutar_auditor(conn, ticker: str, modelo_detective: str = None):
 
     resultados = []
 
-    for detective_id, modelo_original, respuesta_detective, _ in analisis_previos:
+    for detective_id, modelo_original, respuesta_detective, fecha_analisis in analisis_previos:
         if modelo_original not in CRUCE_MODELOS:
             log.warning(f"Modelo desconocido en fila {detective_id}: {modelo_original}")
             continue
@@ -207,6 +216,13 @@ def ejecutar_auditor(conn, ticker: str, modelo_detective: str = None):
             log.info(
                 f"{ticker}: el análisis de {modelo_original} (id {detective_id}) "
                 f"ya fue verificado por {modelo_auditor} — salto"
+            )
+            continue
+
+        if documento_cambiado(contexto, fecha_analisis):
+            log.warning(
+                f"{ticker}: el 10-Q cambió después del análisis de {modelo_original} (id {detective_id}) "
+                f"— no lo sello contra un documento que no leyó; hay que analizarlo otra vez"
             )
             continue
 

@@ -205,6 +205,24 @@ def obtener_contexto_empresa(conn, ticker: str) -> dict:
         )
         mda_row = cur.fetchone()
 
+        # Cuándo cambió ese texto por última vez: el Auditor lo compara con la
+        # fecha del análisis para no comprobarlo contra otro documento.
+        try:
+            cur.execute(
+                """
+                select texto_mda_fecha
+                from metricas_trimestrales
+                where empresa_id = %s and texto_mda is not null
+                order by fecha_fin desc limit 1
+                """,
+                (empresa_id,)
+            )
+            fila_fecha = cur.fetchone()
+            texto_mda_fecha = fila_fecha[0] if fila_fecha else None
+        except psycopg2.errors.UndefinedColumn:
+            conn.rollback()
+            texto_mda_fecha = None
+
         # Los eventos materiales recientes (8-K). Son opcionales: si
         # ingesta_8k.py no se ha ejecutado o la empresa no tuvo eventos,
         # el Detective funciona igual que antes, solo con el MD&A.
@@ -275,6 +293,7 @@ def obtener_contexto_empresa(conn, ticker: str) -> dict:
             "transacciones": transacciones,
             "mda_anio_trim": (mda_row[0], mda_row[1]) if mda_row else None,
             "texto_mda": mda_row[2] if mda_row else None,
+            "texto_mda_fecha": texto_mda_fecha,
             "eventos_8k": eventos_8k,
             "activistas": activistas,
             "senales_mercado": senales,

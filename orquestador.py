@@ -70,6 +70,7 @@ load_dotenv()
 
 from notificador_telegram import enviar_telegram
 import cuota_gemini
+from ingesta_10q import asegurar_columnas as asegurar_columnas_mda
 from interruptores import auditor_encendido
 from verificador_citas import VERSION_PROTOCOLO
 from verificaciones import VERSION_AUDITOR, asegurar_esquema as asegurar_esquema_verificaciones
@@ -265,8 +266,10 @@ def empresas_que_necesitan_analisis(conn, corte: int, limite: int) -> list:
     empresas se quedaron solo con el voto del otro modelo, y la versión anterior
     (que miraba "¿hay algún análisis?") las habría dado por completas
     para siempre. Ahora cada modelo tiene su propia condición: le toca
-    si nunca analizó la empresa o si hay datos nuevos (Form 4 de compra
-    o evento 8-K ingerido) desde SU último análisis.
+    si nunca analizó la empresa o si hay datos nuevos (Form 4 de compra,
+    evento 8-K o texto de un 10-Q nuevo) desde SU último análisis. Del 10-Q
+    miro solo el trimestre más reciente con texto, que es el que lee el
+    Detective: corregir uno antiguo no obliga a repetir nada.
 
     Identifico los análisis del Detective por su firma en el JSON
     (veredicto_preliminar) — así no los confundo con las filas de
@@ -315,7 +318,10 @@ def empresas_que_necesitan_analisis(conn, corte: int, limite: int) -> list:
                    or exists (select 1 from insider_transactions it
                               where it.empresa_id = c.id
                                 and it.tipo_transaccion = 'P'
-                                and it.fecha_registro > d.ultima))
+                                and it.fecha_registro > d.ultima)
+                   or (select mt.texto_mda_fecha from metricas_trimestrales mt
+                       where mt.empresa_id = c.id and mt.texto_mda is not null
+                       order by mt.fecha_fin desc limit 1) > d.ultima)
               and (select count(*) from llm_calls l
                    where l.origen = 'detective' and not l.exito
                      and l.modelo = m.modelo
@@ -355,7 +361,8 @@ def auditorias_pendientes(conn, corte: int, limite: int) -> list:
 
     Solo candidatas por encima del corte, solo análisis del protocolo
     vigente (auditar una fila que la próxima pasada va a rehacer es tirar
-    la llamada), y solo si el Auditor no ha fallado ya
+    la llamada), solo si el 10-Q no ha cambiado desde que se escribió (el
+    Auditor lo saltaría: se re-analiza, no se audita), y solo si el Auditor no ha fallado ya
     MAX_FALLOS_AUDITORIA_7D veces con ese ticker en 7 días. Los errores de
     cuota (429) y de proveedor saturado (503) no cuentan para ese tope: no
     son culpa del ticker, y contarlos lo dejaría una semana sin reintentos
@@ -369,7 +376,7 @@ def auditorias_pendientes(conn, corte: int, limite: int) -> list:
             """
             with ultimos as (
                 select distinct on (empresa_id, modelo_llm)
-                       id, empresa_id, modelo_llm,
+                       id, empresa_id, modelo_llm, fecha_analisis,
                        coalesce((respuesta_llm->>'version_protocolo')::int, 1) as version
                 from auditorias
                 where veredicto is not null
@@ -390,6 +397,9 @@ def auditorias_pendientes(conn, corte: int, limite: int) -> list:
             from candidatas c
             join ultimos u on u.empresa_id = c.id
             where u.version >= %s
+              and coalesce((select mt.texto_mda_fecha from metricas_trimestrales mt
+                            where mt.empresa_id = u.empresa_id and mt.texto_mda is not null
+                            order by mt.fecha_fin desc limit 1) <= u.fecha_analisis, true)
               and not exists (
                       select 1 from verificaciones v
                       where v.detective_auditoria_id = u.id
@@ -659,6 +669,7 @@ def una_pasada(args) -> None:
     conn = conectar_db()
     try:
         config = leer_configuracion_orquestador(conn)
+        asegurar_columnas_mda(conn)
     finally:
         conn.close()
 
@@ -674,6 +685,8 @@ def una_pasada(args) -> None:
             pasos.append(("XBRL (todas las activas)", ["enriquecedor_xbrl.py"], False))
             pasos.append(("Mercado (sin límite)", ["mercado_yfinance.py"], False))
         else:
+            # Sin el trimestre nuevo en la base, el 10-Q que lo describe no se puede guardar.
+            pasos.append(("XBRL (candidatas)", ["enriquecedor_xbrl.py", "--candidatas"], False))
             pasos.append(("Mercado (lote)", ["mercado_yfinance.py", "--limite", str(LIMITE_MERCADO_PASADA_NORMAL)], False))
         pasos += [
             ("Capa 1 (filtros)", ["filtro_capa1.py"], True),

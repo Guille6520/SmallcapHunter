@@ -39,6 +39,7 @@ import requests
 import psycopg2
 from psycopg2.extras import execute_values
 
+from ingesta_10q import asegurar_columnas
 from normalizar import normalizar_cik
 from dotenv import load_dotenv
 
@@ -141,6 +142,10 @@ def descargar_companyfacts(cik: str) -> Optional[dict]:
     en una sola llamada — es la forma más eficiente de acceder a los datos.
 
     Reintento hasta 3 veces con backoff exponencial si hay errores de red.
+
+    None significa SOLO que la SEC no tiene XBRL de esta empresa (404): quien
+    me llama la da de baja. Si lo que falla es la red o la respuesta, lanzo
+    una excepción, para que un corte no dé de baja a empresas vivas.
     """
     url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
 
@@ -166,16 +171,11 @@ def descargar_companyfacts(cik: str) -> Optional[dict]:
         except requests.exceptions.Timeout:
             log.warning(f"Timeout para CIK {cik} — intento {intento+1}/3")
             time.sleep(5 * (intento + 1))
-        except requests.exceptions.JSONDecodeError:
-            log.error(f"Respuesta no válida para CIK {cik}")
-            return None
         except Exception as e:
             log.error(f"Error descargando CIK {cik}: {e}")
-            if intento == 2:
-                return None
             time.sleep(3)
 
-    return None
+    raise RuntimeError(f"companyfacts de CIK {cik} no disponible tras 3 intentos")
 
 
 def descargar_sic(cik: str) -> Optional[dict]:
@@ -702,13 +702,18 @@ def enriquecer_empresa(conn, empresa_id: int, cik: str, ventana: int) -> str:
 
 
 def obtener_empresas_pendientes(conn, limite: Optional[int] = None,
-                                reprocesar: bool = False) -> list:
+                                reprocesar: bool = False,
+                                candidatas: bool = False) -> list:
     """
     En modo normal: empresas activas que aún no tienen métricas o cuyo
     último trimestre tiene más de 90 días — necesitan actualización.
 
     En modo --reprocesar: todas las empresas activas que YA tienen
     trimestres guardados, para aplicarles la lógica nueva del extractor.
+
+    En modo --candidatas: como el normal, pero solo las que ya pasaron la
+    Capa 1. Son ~100 y no ~3.000, así que cabe en cada pasada: sin el
+    trimestre nuevo en la base, su 10-Q no tiene dónde guardarse.
 
     Consulto la tabla empresas directamente, no la vista empresas_activas:
     las vistas con select * congelan sus columnas al crearse y ya me
@@ -728,10 +733,12 @@ def obtener_empresas_pendientes(conn, limite: Optional[int] = None,
                 order by e.id
             """
         else:
-            query = """
+            solo_candidatas = "and e.estado in ('filtros_ok', 'scoring_ok')" if candidatas else ""
+            query = f"""
                 select e.id, e.cik, e.ticker, e.nombre
                 from empresas e
                 where e.activa = true
+                {solo_candidatas}
                 and not exists (
                     select 1 from metricas_trimestrales mt
                     where mt.empresa_id = e.id
@@ -774,11 +781,18 @@ def main():
         help="Reprocesa las empresas que ya tienen trimestres guardados "
              "(para aplicar fixes del extractor sin rehacer el backfill)"
     )
+    parser.add_argument(
+        "--candidatas",
+        action="store_true",
+        help="Solo las que pasaron la Capa 1 y tienen el último trimestre "
+             "caducado (lo que lanza el orquestador en cada pasada)"
+    )
     args = parser.parse_args()
 
     conn = conectar_db()
 
     try:
+        asegurar_columnas(conn)
         if args.cik:
             # Modo debug: proceso solo una empresa.
             # Normalizo el CIK con la misma regla que el loader para
@@ -798,7 +812,7 @@ def main():
 
             empresas = [empresa]
         else:
-            empresas = obtener_empresas_pendientes(conn, args.limite, args.reprocesar)
+            empresas = obtener_empresas_pendientes(conn, args.limite, args.reprocesar, args.candidatas)
 
         log.info(f"Empresas a procesar: {len(empresas)}")
 

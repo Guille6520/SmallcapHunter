@@ -203,6 +203,13 @@ create table metricas_trimestrales (
     -- también el texto original que representa.
     texto_mda           text,
 
+    -- De qué informe sale ese texto y cuándo cambió por última vez. Sin
+    -- esto no había forma de saber que el 10-Q nuevo había pisado al
+    -- anterior, ni de que un análisis se escribió con otro documento.
+    -- texto_mda_fecha posterior al último análisis = toca analizar otra vez.
+    texto_mda_accession varchar(25),
+    texto_mda_fecha     timestamp,
+
     -- El embedding del texto narrativo del 10-Q de este trimestre.
     -- Capa 4 (RAG): generar_embeddings_rag.py rellena esta columna a
     -- partir de texto_mda (gemini-embedding-001, 1536 dims fijadas por

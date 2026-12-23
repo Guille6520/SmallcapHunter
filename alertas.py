@@ -25,6 +25,8 @@ Reglas (los umbrales están como constantes aquí abajo):
   - ingesta parada: una fuente (Form 4, mercado, 8-K, 13D/G, 10-Q) que lleva
     demasiado sin traer datos nuevos, un paso de la pasada que falló o
     SEC_CONTACT_EMAIL sin configurar (la SEC bloquea sin un contacto real)
+  - un 10-Q guardado en el trimestre que no es: el propio texto dice cerrar en
+    otra fecha. Pasó de verdad durante meses sin dar ningún error (dic-2026)
 
 Cómo usarlo:
   python alertas.py            # evalúa y escribe las alertas, no envía nada
@@ -40,6 +42,7 @@ from dataclasses import dataclass
 
 import cuota_gemini
 from errores_llm import clasificar_error
+from ingesta_10q import TOLERANCIA_CIERRE_DIAS, cierre_declarado
 from verificador_citas import UMBRAL_CITAS_DEBILES
 
 log = logging.getLogger(__name__)
@@ -116,6 +119,26 @@ def leer_ingesta(cur) -> dict:
     }
 
 
+def leer_textos_descuadrados(cur) -> list:
+    """[(ticker, cierre de la fila, cierre que declara el texto)] de los 10-Q que
+    dicen ser de otro trimestre. Leo el texto, no el dato con el que se guardó: si
+    me fiara del mismo dato, fallarían los dos a la vez."""
+    cur.execute(
+        """
+        select e.ticker, m.fecha_fin, m.texto_mda
+        from metricas_trimestrales m join empresas e on e.id = m.empresa_id
+        where m.texto_mda is not null and m.fecha_fin is not null
+        order by m.fecha_fin desc, e.ticker
+        """
+    )
+    descuadrados = []
+    for ticker, fecha_fin, texto in cur.fetchall():
+        declarado = cierre_declarado(texto)
+        if declarado and abs((declarado - fecha_fin).days) > TOLERANCIA_CIERRE_DIAS:
+            descuadrados.append((ticker, fecha_fin, declarado))
+    return descuadrados
+
+
 def sec_contacto_configurado() -> bool:
     """La SEC pide un contacto real en el User-Agent y devuelve 403 si no lo hay;
     cada script de ingesta se traga ese error por empresa y sigue. Con el valor por
@@ -182,6 +205,7 @@ def leer_metricas(conn) -> dict:
         }
 
         ingesta = leer_ingesta(cur)
+        descuadrados = leer_textos_descuadrados(cur)
     finally:
         cur.close()
 
@@ -192,6 +216,7 @@ def leer_metricas(conn) -> dict:
         "coste_hoy_usd": coste_hoy,
         "calidad": calidad,
         "ingesta": ingesta,
+        "textos_descuadrados": descuadrados,
         "sec_contacto_ok": sec_contacto_configurado(),
     }
 
@@ -283,6 +308,16 @@ def evaluar(metricas: dict) -> list:
                 f"Ingesta de {nombre}: lo más reciente es de hace {dias} días (aviso a partir de {umbral}). "
                 f"Revisa el log de ese paso."
             ))
+
+    descuadrados = metricas.get("textos_descuadrados", [])
+    if descuadrados:
+        ejemplos = "; ".join(f"{t} {fila} (el texto dice {dice})" for t, fila, dice in descuadrados[:5])
+        resto = f" y {len(descuadrados) - 5} más" if len(descuadrados) > 5 else ""
+        alertas.append(Alerta(
+            "10q_trimestre_equivocado", "critica",
+            f"{len(descuadrados)} informe(s) 10-Q guardados en un trimestre que no es el suyo: "
+            f"{ejemplos}{resto}. Los análisis de esas empresas se están comprobando contra otro documento."
+        ))
 
     for paso in metricas.get("pasos_fallidos", []):
         alertas.append(Alerta(

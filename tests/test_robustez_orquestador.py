@@ -83,6 +83,7 @@ def test_un_paso_critico_que_falla_avisa_por_telegram(monkeypatch):
     avisos = []
     monkeypatch.setattr(orquestador, "fase_backup", lambda: True)   # no copiar la base de verdad
     monkeypatch.setattr(orquestador, "conectar_db", lambda: _ConexionConfig())
+    monkeypatch.setattr(orquestador, "asegurar_columnas_mda", lambda c: None)
     monkeypatch.setattr(orquestador, "ejecutar_paso", lambda nombre, args, critico: not critico)
     monkeypatch.setattr(orquestador, "enviar_telegram", lambda texto: avisos.append(texto))
     monkeypatch.setattr(orquestador, "fase_agentes", lambda *a, **k: pytest.fail("no debe seguir tras abortar"))

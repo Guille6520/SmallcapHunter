@@ -33,7 +33,7 @@ import psycopg2
 
 from ingesta_10q import (
     SEC_HEADERS, descargar_y_extraer_mda, encontrar_trimestre_correspondiente,
-    guardar_texto_mda,
+    guardar_texto_mda, asegurar_columnas,
 )
 from dotenv import load_dotenv
 
@@ -131,6 +131,7 @@ def obtener_10q_en_fecha(cik: str, fecha_objetivo):
             formularios = bloque.get("form", [])
             accessions = bloque.get("accessionNumber", [])
             fechas = bloque.get("filingDate", [])
+            cierres = bloque.get("reportDate", [])
             documentos = bloque.get("primaryDocument", [])
             for i, forma in enumerate(formularios):
                 if forma != "10-Q":
@@ -142,6 +143,7 @@ def obtener_10q_en_fecha(cik: str, fecha_objetivo):
                     mejor = {
                         "accession": accessions[i],
                         "fecha_filing": fecha_filing,
+                        "fecha_cierre": cierres[i],
                         "documento": documentos[i],
                     }
             return mejor
@@ -199,6 +201,7 @@ def main():
     log.info(f"Muestra a procesar: {len(muestra)} (repartida en el tiempo)")
 
     conn = conectar_db()
+    asegurar_columnas(conn)
     cur = conn.cursor()
 
     con_seccion_exacta, con_fallback, sin_filing, errores = 0, 0, 0, 0
@@ -242,7 +245,7 @@ def main():
                 continue
 
             trimestre = encontrar_trimestre_correspondiente(
-                conn, empresa_id, filing["fecha_filing"]
+                conn, empresa_id, filing["fecha_cierre"]
             )
             if not trimestre:
                 log.warning(f"{ticker}: sin trimestre XBRL con el que emparejar")
@@ -250,7 +253,9 @@ def main():
                 continue
 
             metrica_id, anio, trim = trimestre
-            guardar_texto_mda(conn, metrica_id, texto)
+            if not guardar_texto_mda(conn, metrica_id, texto, filing["accession"]):
+                errores += 1
+                continue
 
             if encontrado:
                 con_seccion_exacta += 1
