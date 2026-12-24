@@ -124,3 +124,30 @@ def test_la_fase_de_la_tesis_v2_nunca_rompe_la_pasada(monkeypatch):
 
     monkeypatch.setattr(orquestador, "conectar_db", sin_base_de_datos)
     assert orquestador.fase_tesis_v2() == 0
+
+
+def test_la_instantanea_con_el_score_equivocado_no_cuenta():
+    """La del 3-nov salió de series con trimestres borrados: se cuenta desde la del 24-dic."""
+    from evaluacion_tesis_v2 import INICIO_RECUENTO, leer_marcas
+
+    class Cursor:
+        def execute(self, sql, params=None):
+            self.sql, self.params = sql, params
+
+        def fetchone(self):
+            return ("tesis_instantaneas",)
+
+        def fetchall(self):
+            filas = [(date(2026, 11, 3), "VIEJA", True, False, False), (date(2026, 12, 24), "NUEVA", True, False, False)]
+            assert "fecha_instantanea >= %s" in self.sql
+            return [f for f in filas if f[0] >= self.params[0]]
+
+        def close(self):
+            pass
+
+    class Conn:
+        def cursor(self):
+            return Cursor()
+
+    assert INICIO_RECUENTO == date(2026, 12, 24)
+    assert leer_marcas(Conn())["v1"] == {"NUEVA": date(2026, 12, 24)}

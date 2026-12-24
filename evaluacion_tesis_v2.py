@@ -39,6 +39,11 @@ log = logging.getLogger(__name__)
 # Los dos horizontes del pre-registro, en días de calendario desde la primera marca.
 HORIZONTES = {"12 meses": 365, "24 meses": 730}
 
+# Las marcas cuentan desde esta instantánea. La del 3-nov-2026 se hizo con un
+# score equivocado y le faltaban empresas (docs/tesis-v2-incidencias.md):
+# sigue guardada, pero no la uso.
+INICIO_RECUENTO = date(2026, 12, 24)
+
 BOOTSTRAP_REMUESTREOS = 5000
 SEMILLA = 20261102  # fija, para que dos ejecuciones con los mismos datos den lo mismo
 
@@ -184,7 +189,8 @@ def leer_marcas(conn) -> dict:
             return {brazo: {} for brazo in BRAZOS}
         cur.execute(
             "select fecha_instantanea, ticker, candidata_v1, candidata_v2, candidata_v0 "
-            "from tesis_instantaneas order by fecha_instantanea"
+            "from tesis_instantaneas where fecha_instantanea >= %s order by fecha_instantanea",
+            (INICIO_RECUENTO,)
         )
         filas = [{"fecha": f, "ticker": t, "candidata_v1": a, "candidata_v2": b, "candidata_v0": c}
                  for f, t, a, b, c in cur.fetchall()]
