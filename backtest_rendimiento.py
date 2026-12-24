@@ -2,6 +2,10 @@
 backtest_rendimiento.py — mido si la señal de cluster de insiders
 batió al mercado en los 12 y 24 meses siguientes a cada detección.
 
+SCRIPT DE INVESTIGACIÓN, NO FORMA PARTE DEL PIPELINE: se ejecuta a mano y solo
+lee; el orquestador y el dashboard no lo usan. Sus límites (muestra pequeña,
+sesgo de supervivencia) están en el README.
+
 Esto responde a la pregunta final de la hipótesis del proyecto:
 ¿las empresas que mostraron el patrón realmente subieron más que el
 conjunto de small caps, o el patrón no predice nada?
@@ -74,7 +78,7 @@ log = logging.getLogger(__name__)
 
 DB_CONFIG = {
     "host":     os.getenv("DB_HOST", "127.0.0.1"),
-    "port":     os.getenv("DB_PORT", "5432"),
+    "port":     os.getenv("DB_PORT", "5434"),
     "dbname":   os.getenv("DB_NAME", "smallcap_hunter"),
     "user":     os.getenv("DB_USER", "postgres"),
     "password": os.getenv("DB_PASSWORD", ""),

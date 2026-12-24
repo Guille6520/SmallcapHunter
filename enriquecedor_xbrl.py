@@ -39,6 +39,7 @@ import requests
 import psycopg2
 from psycopg2.extras import execute_values
 
+from ingesta_10q import TOLERANCIA_CIERRE_DIAS, asegurar_columnas
 from normalizar import normalizar_cik
 from dotenv import load_dotenv
 
@@ -65,7 +66,7 @@ FECHA_CORTE_XBRL_FIABLE = date(2012, 6, 15)
 
 DB_CONFIG = {
     "host":     os.getenv("DB_HOST", "127.0.0.1"),
-    "port":     os.getenv("DB_PORT", "5432"),
+    "port":     os.getenv("DB_PORT", "5434"),
     "dbname":   os.getenv("DB_NAME", "smallcap_hunter"),
     "user":     os.getenv("DB_USER", "postgres"),
     "password": os.getenv("DB_PASSWORD", ""),
@@ -80,6 +81,9 @@ SEC_HEADERS = {
 # La SEC exige máximo 10 req/seg. Me quedo en 8 para tener margen.
 # Con miles de empresas el backfill tarda horas — es lo esperado.
 PAUSA_ENTRE_REQUESTS = 0.13
+
+# Por encima de esta parte de empresas con error, la ejecución cuenta como fallida.
+MAX_FRACCION_ERRORES = 0.2
 
 
 # Mapa de etiquetas XBRL a los campos de mi tabla.
@@ -141,6 +145,10 @@ def descargar_companyfacts(cik: str) -> Optional[dict]:
     en una sola llamada — es la forma más eficiente de acceder a los datos.
 
     Reintento hasta 3 veces con backoff exponencial si hay errores de red.
+
+    None significa SOLO que la SEC no tiene XBRL de esta empresa (404): quien
+    me llama la da de baja. Si lo que falla es la red o la respuesta, lanzo
+    una excepción, para que un corte no dé de baja a empresas vivas.
     """
     url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
 
@@ -166,16 +174,11 @@ def descargar_companyfacts(cik: str) -> Optional[dict]:
         except requests.exceptions.Timeout:
             log.warning(f"Timeout para CIK {cik} — intento {intento+1}/3")
             time.sleep(5 * (intento + 1))
-        except requests.exceptions.JSONDecodeError:
-            log.error(f"Respuesta no válida para CIK {cik}")
-            return None
         except Exception as e:
             log.error(f"Error descargando CIK {cik}: {e}")
-            if intento == 2:
-                return None
             time.sleep(3)
 
-    return None
+    raise RuntimeError(f"companyfacts de CIK {cik} no disponible tras 3 intentos")
 
 
 def descargar_sic(cik: str) -> Optional[dict]:
@@ -373,6 +376,57 @@ def fecha_a_trimestre(fecha_str: str) -> tuple:
         return None, None
 
 
+def etiquetas_fiscales(facts: dict, etiquetas: list) -> dict:
+    """
+    El año y trimestre fiscal de cada cierre: {fecha_fin: (anio, trimestre)}.
+
+    En companyfacts, 'fy' y 'fp' no describen el dato sino el INFORME que lo
+    publica. Septiembre de 2025 sale en su 10-Q (fy 2025) y otra vez, como
+    comparativa, en el de 2026 (fy 2026). Por eso uso el primer informe que lo
+    publicó, mirando todas las etiquetas a la vez: una empresa que cambia de
+    etiqueta republica los trimestres viejos bajo la nueva.
+
+    Si ni el primero es el suyo (salió a bolsa después), llega un año tarde o
+    más: le resto esos años.
+    """
+    us_gaap = facts.get("facts", {}).get("us-gaap", {})
+    primeros = {}
+    for etiqueta in etiquetas:
+        for d in us_gaap.get(etiqueta, {}).get("units", {}).get("USD", []):
+            if d.get("form") not in ("10-Q", "10-K") or not _es_trimestral(d):
+                continue
+            previo = primeros.get(d["end"])
+            if previo is None or (d.get("filed") or "9999") < (previo.get("filed") or "9999"):
+                primeros[d["end"]] = d
+
+    resultado = {}
+    for fin, d in primeros.items():
+        trimestre = {"Q1": 1, "Q2": 2, "Q3": 3, "Q4": 4}.get(d.get("fp"))
+        if not d.get("fy") or not trimestre:
+            continue
+        retraso = 0
+        if d.get("filed"):
+            retraso = round((date.fromisoformat(d["filed"]) - date.fromisoformat(fin)).days / 365)
+        resultado[fin] = (d["fy"] - retraso, trimestre)
+    return resultado
+
+
+def _sin_cierres_repetidos(serie: dict) -> list:
+    """
+    Las fechas de cierre, de la más reciente a la más antigua. Si dos distan
+    unos días son el mismo trimestre fechado de dos maneras (30 de septiembre
+    y 1 de octubre): me quedo con la del informe más nuevo.
+    """
+    fechas = []
+    for fin in sorted(serie, reverse=True):
+        cerca = fechas and (date.fromisoformat(fechas[-1]) - date.fromisoformat(fin)).days <= TOLERANCIA_CIERRE_DIAS
+        if not cerca:
+            fechas.append(fin)
+        elif (serie[fin].get("filed") or "") > (serie[fechas[-1]].get("filed") or ""):
+            fechas[-1] = fin
+    return fechas
+
+
 def construir_trimestres(facts: dict, ventana: int) -> list:
     """
     Construye una lista de dicts con las métricas por trimestre.
@@ -399,21 +453,16 @@ def construir_trimestres(facts: dict, ventana: int) -> list:
     if not series.get("revenue"):
         return []
 
-    fechas = sorted(series["revenue"].keys(), reverse=True)[:ventana]
+    fechas = _sin_cierres_repetidos(series["revenue"])[:ventana]
+    fiscales = etiquetas_fiscales(facts, XBRL_CAMPOS["revenue"])
 
     trimestres = []
     for fecha_fin in fechas:
         entrada_rev = series["revenue"].get(fecha_fin, {})
 
-        # Uso el año y trimestre fiscal REALES que da la SEC en los campos
-        # 'fy' y 'fp'. Solo caigo en la inferencia por mes si faltan, que
-        # es raro en filings modernos.
-        anio = entrada_rev.get("fy")
-        fp = entrada_rev.get("fp")  # "Q1", "Q2", "Q3"
-        trimestre = {"Q1": 1, "Q2": 2, "Q3": 3, "Q4": 4}.get(fp)
-
-        if not anio or not trimestre:
-            anio, trimestre = fecha_a_trimestre(fecha_fin)
+        # Son una etiqueta para leer, no la identidad de la fila (esa es
+        # fecha_fin). Caigo en la inferencia por mes si la SEC no los da.
+        anio, trimestre = fiscales.get(fecha_fin) or fecha_a_trimestre(fecha_fin)
         if not anio or not trimestre:
             continue
 
@@ -503,50 +552,71 @@ def tiene_trimestre_reciente(trimestres: list, meses_max: int = 9) -> bool:
     return diferencia_meses <= meses_max
 
 
+def asegurar_clave_cierre(conn):
+    """
+    Paso a (empresa_id, fecha_fin) la clave única de una base creada con el
+    schema anterior, que usaba (empresa_id, anio_fiscal, trimestre). Antes
+    quito los trimestres repetidos: de dos filas con el mismo cierre (o a
+    pocos días) conservo la que tiene texto y, si no, la más nueva.
+    """
+    cur = conn.cursor()
+    try:
+        cur.execute("select 1 from pg_constraint where conname = 'metricas_trimestrales_cierre_key' "
+                    "and conrelid = 'metricas_trimestrales'::regclass")
+        if not cur.fetchone():
+            cur.execute(
+                """
+                delete from metricas_trimestrales a using metricas_trimestrales b
+                where a.empresa_id = b.empresa_id and a.id <> b.id
+                  and abs(a.fecha_fin - b.fecha_fin) <= %s
+                  and (b.texto_mda is not null, b.id) > (a.texto_mda is not null, a.id)
+                """, (TOLERANCIA_CIERRE_DIAS,))
+            log.info(f"Trimestres repetidos eliminados: {cur.rowcount}")
+            cur.execute(
+                """
+                alter table metricas_trimestrales
+                    alter column fecha_fin set not null,
+                    drop constraint if exists metricas_trimestrales_empresa_id_anio_fiscal_trimestre_key,
+                    add constraint metricas_trimestrales_cierre_key unique (empresa_id, fecha_fin)
+                """)
+        conn.commit()
+    finally:
+        cur.close()
+
+
 def guardar_trimestres(conn, empresa_id: int, trimestres: list) -> int:
     """
     Inserta los trimestres en metricas_trimestrales.
     on conflict do update para actualizar si la SEC corrige datos históricos
     (pasa cuando una empresa presenta una enmienda al 10-Q).
 
-    Antes de insertar deduplico por (anio_fiscal, trimestre). A veces la
-    SEC da dos entradas para el mismo periodo fiscal — por ejemplo si la
-    empresa cambió de año fiscal a mitad de camino, o hay una reexpresión
-    que mi extractor no fusionó del todo. PostgreSQL no permite que un
-    mismo insert con on conflict do update toque la misma fila dos veces,
-    así que si no deduplico aquí, la sentencia entera falla y pierdo el
-    lote completo en vez de solo el trimestre problemático.
+    La fila se identifica por su fecha de cierre, que no cambia nunca. Antes
+    era por año y trimestre fiscal, y esas etiquetas se mueven: al llegar el
+    10-Q de septiembre de 2026, el de 2025 heredaba su etiqueta y uno de los
+    dos se perdía.
+
+    Si ya tengo ese trimestre con la fecha a unos días de distancia, respeto
+    la que hay: así no aparece dos veces.
     """
     if not trimestres:
         return 0
 
-    # Deduplico quedándome con la última aparición de cada (anio, trimestre).
-    # La lista viene ordenada de más reciente a más antigua (ver
-    # construir_trimestres), así que la PRIMERA aparición es la más fiable —
-    # invierto el criterio y me quedo con esa.
-    vistos = {}
-    for t in trimestres:
-        clave = (t["anio_fiscal"], t["trimestre"])
-        if clave not in vistos:
-            vistos[clave] = t
-    trimestres_dedup = list(vistos.values())
-
-    duplicados_descartados = len(trimestres) - len(trimestres_dedup)
-    if duplicados_descartados > 0:
-        log.warning(
-            f"Empresa {empresa_id}: descartados {duplicados_descartados} "
-            f"trimestres duplicados (mismo año/trimestre fiscal)"
-        )
-
     cur = conn.cursor()
     try:
+        cur.execute("select fecha_fin from metricas_trimestrales where empresa_id = %s", (empresa_id,))
+        guardadas = [f for (f,) in cur.fetchall()]
+
+        def cierre(fecha):
+            cercanas = [g for g in guardadas if abs((g - fecha).days) <= TOLERANCIA_CIERRE_DIAS]
+            return min(cercanas, key=lambda g: abs((g - fecha).days), default=fecha)
+
         filas = [
             (
                 empresa_id,
                 t["anio_fiscal"],
                 t["trimestre"],
                 t.get("fecha_inicio"),
-                t.get("fecha_fin"),
+                cierre(t["fecha_fin"]),
                 t.get("revenue"),
                 t.get("gross_profit"),
                 t.get("net_income"),
@@ -554,7 +624,7 @@ def guardar_trimestres(conn, empresa_id: int, trimestres: list) -> int:
                 t.get("accounts_receivable"),
                 t.get("shares_outstanding"),
             )
-            for t in trimestres_dedup
+            for t in trimestres
         ]
 
         execute_values(
@@ -568,10 +638,11 @@ def guardar_trimestres(conn, empresa_id: int, trimestres: list) -> int:
                 shares_outstanding
             )
             values %s
-            on conflict (empresa_id, anio_fiscal, trimestre)
+            on conflict (empresa_id, fecha_fin)
             do update set
+                anio_fiscal         = EXCLUDED.anio_fiscal,
+                trimestre           = EXCLUDED.trimestre,
                 fecha_inicio        = EXCLUDED.fecha_inicio,
-                fecha_fin           = EXCLUDED.fecha_fin,
                 revenue             = EXCLUDED.revenue,
                 gross_profit        = EXCLUDED.gross_profit,
                 net_income          = EXCLUDED.net_income,
@@ -702,13 +773,18 @@ def enriquecer_empresa(conn, empresa_id: int, cik: str, ventana: int) -> str:
 
 
 def obtener_empresas_pendientes(conn, limite: Optional[int] = None,
-                                reprocesar: bool = False) -> list:
+                                reprocesar: bool = False,
+                                candidatas: bool = False) -> list:
     """
     En modo normal: empresas activas que aún no tienen métricas o cuyo
     último trimestre tiene más de 90 días — necesitan actualización.
 
     En modo --reprocesar: todas las empresas activas que YA tienen
     trimestres guardados, para aplicarles la lógica nueva del extractor.
+
+    En modo --candidatas: como el normal, pero solo las que ya pasaron la
+    Capa 1. Son ~100 y no ~3.000, así que cabe en cada pasada: sin el
+    trimestre nuevo en la base, su 10-Q no tiene dónde guardarse.
 
     Consulto la tabla empresas directamente, no la vista empresas_activas:
     las vistas con select * congelan sus columnas al crearse y ya me
@@ -728,10 +804,12 @@ def obtener_empresas_pendientes(conn, limite: Optional[int] = None,
                 order by e.id
             """
         else:
-            query = """
+            solo_candidatas = "and e.estado in ('filtros_ok', 'scoring_ok')" if candidatas else ""
+            query = f"""
                 select e.id, e.cik, e.ticker, e.nombre
                 from empresas e
                 where e.activa = true
+                {solo_candidatas}
                 and not exists (
                     select 1 from metricas_trimestrales mt
                     where mt.empresa_id = e.id
@@ -774,11 +852,19 @@ def main():
         help="Reprocesa las empresas que ya tienen trimestres guardados "
              "(para aplicar fixes del extractor sin rehacer el backfill)"
     )
+    parser.add_argument(
+        "--candidatas",
+        action="store_true",
+        help="Solo las que pasaron la Capa 1 y tienen el último trimestre "
+             "caducado (lo que lanza el orquestador en cada pasada)"
+    )
     args = parser.parse_args()
 
     conn = conectar_db()
 
     try:
+        asegurar_columnas(conn)
+        asegurar_clave_cierre(conn)
         if args.cik:
             # Modo debug: proceso solo una empresa.
             # Normalizo el CIK con la misma regla que el loader para
@@ -798,7 +884,7 @@ def main():
 
             empresas = [empresa]
         else:
-            empresas = obtener_empresas_pendientes(conn, args.limite, args.reprocesar)
+            empresas = obtener_empresas_pendientes(conn, args.limite, args.reprocesar, args.candidatas)
 
         log.info(f"Empresas a procesar: {len(empresas)}")
 
@@ -826,7 +912,11 @@ def main():
             except Exception as e:
                 log.error(f"Error procesando {ticker} (CIK {cik}): {e}")
                 contadores["error"] += 1
-                # No paro el proceso completo por un error individual
+                # No paro el proceso completo por un error individual, pero sin
+                # base no hay nada que hacer con las que quedan.
+                if conn.closed:
+                    log.error(f"Se perdió la conexión con la base en {i} de {len(empresas)}: paro")
+                    break
                 continue
 
         log.info(
@@ -837,6 +927,11 @@ def main():
             f"  Sin trimestres:  {contadores['sin_trimestres']}\n"
             f"  Errores:         {contadores['error']}"
         )
+
+        # Que el orquestador se entere: si terminara con código 0 daría el paso
+        # por bueno (23-dic: 3.254 errores de 3.342 y «terminado»).
+        if conn.closed or contadores["error"] > len(empresas) * MAX_FRACCION_ERRORES:
+            raise SystemExit(1)
 
     finally:
         conn.close()

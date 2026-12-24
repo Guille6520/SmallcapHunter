@@ -4,12 +4,12 @@ detective.py — el primer agente de la Capa 3.
 Le doy al LLM el contexto numérico (los 4 scores de Capa 2), el resumen
 de las compras de insiders, y el texto real del MD&A — y le pido que
 construya una tesis de inversión: por qué esta empresa podría estar en
-fase pre-explosiva, qué catalizador no obvio ve, y qué riesgos identifica.
+una fase de inflexión, qué catalizador no obvio ve, y qué riesgos identifica.
 
 La pieza más importante de este archivo no es el LLM — es el
-verificador de citas. Un estudio reciente de 2026 encontró que varios
-modelos líderes se inventan datos financieros con apariencia de
-autoridad cuando el documento fuente tiene huecos. Por eso exijo que el
+verificador de citas. Un modelo de lenguaje puede inventarse datos
+financieros con apariencia de autoridad, sobre todo cuando el documento
+fuente tiene huecos. Por eso exijo que el
 Detective cite frases o cifras concretas del texto, y luego compruebo
 mecánicamente (sin otro LLM) que esas citas existen de verdad en el
 texto_mda original. Si no existen, lo marco como alucinación — no me
@@ -48,6 +48,7 @@ from embeddings import generar_embedding_consulta, vector_a_literal_pgvector
 # detective.
 from errores_llm import (  # noqa: F401
     CATEGORIAS_ERROR, clasificar_error, describir_error, describir_error_json,
+    describir_veredicto_invalido, normalizar_veredicto,
 )
 from verificador_citas import (  # noqa: F401
     verificar_citas, _normalizar_para_comparar, VERSION_PROTOCOLO,
@@ -67,7 +68,7 @@ log = logging.getLogger(__name__)
 
 DB_CONFIG = {
     "host":     os.getenv("DB_HOST", "127.0.0.1"),
-    "port":     os.getenv("DB_PORT", "5432"),
+    "port":     os.getenv("DB_PORT", "5434"),
     "dbname":   os.getenv("DB_NAME", "smallcap_hunter"),
     "user":     os.getenv("DB_USER", "postgres"),
     "password": os.getenv("DB_PASSWORD", ""),
@@ -114,6 +115,7 @@ ITEMS_8K_DESCRIPCION = {
 PRECIOS_USD_POR_TOKEN = {
     "claude": {"entrada": 1.0 / 1_000_000, "salida": 5.0 / 1_000_000},
     "gemini": {"entrada": 0.0, "salida": 0.0},
+    "nemotron": {"entrada": 0.0, "salida": 0.0},  # plan de prueba gratuito de NVIDIA; si cambia, actualizar
 }
 
 
@@ -157,10 +159,17 @@ def obtener_contexto_empresa(conn, ticker: str) -> dict:
     """
     cur = conn.cursor()
     try:
+        # Un ticker se reutiliza: SMRT fue Stein Mart y hoy es SmartRent, y las
+        # dos están en la base. Me quedo con la activa. Si las dos lo están (la
+        # antigua no siempre se da de baja), con la que tiene insiders más recientes.
         cur.execute(
             """
             select e.id, e.nombre, e.sector, e.market_cap_usd, e.bolsa
             from empresas e where e.ticker = %s
+            order by e.activa desc,
+                     (select max(i.fecha_transaccion) from insider_transactions i
+                      where i.empresa_id = e.id) desc nulls last,
+                     e.id desc limit 1
             """,
             (ticker,)
         )
@@ -202,6 +211,24 @@ def obtener_contexto_empresa(conn, ticker: str) -> dict:
             (empresa_id,)
         )
         mda_row = cur.fetchone()
+
+        # Cuándo cambió ese texto por última vez: el Auditor lo compara con la
+        # fecha del análisis para no comprobarlo contra otro documento.
+        try:
+            cur.execute(
+                """
+                select texto_mda_fecha
+                from metricas_trimestrales
+                where empresa_id = %s and texto_mda is not null
+                order by fecha_fin desc limit 1
+                """,
+                (empresa_id,)
+            )
+            fila_fecha = cur.fetchone()
+            texto_mda_fecha = fila_fecha[0] if fila_fecha else None
+        except psycopg2.errors.UndefinedColumn:
+            conn.rollback()
+            texto_mda_fecha = None
 
         # Los eventos materiales recientes (8-K). Son opcionales: si
         # ingesta_8k.py no se ha ejecutado o la empresa no tuvo eventos,
@@ -273,6 +300,7 @@ def obtener_contexto_empresa(conn, ticker: str) -> dict:
             "transacciones": transacciones,
             "mda_anio_trim": (mda_row[0], mda_row[1]) if mda_row else None,
             "texto_mda": mda_row[2] if mda_row else None,
+            "texto_mda_fecha": texto_mda_fecha,
             "eventos_8k": eventos_8k,
             "activistas": activistas,
             "senales_mercado": senales,
@@ -564,18 +592,19 @@ def llamar_claude(prompt: str) -> str:
     Llamo a Claude Haiku 4.5 vía la API de Anthropic. Ocupa el hueco que
     antes tenía un modelo gratuito vía OpenRouter (Llama, GPT-OSS,
     Nemotron): fallaba con JSON roto o 429/503 del proveedor en una
-    parte relevante de los casos (medido en las pasadas de sep-2026), y
-    de pago pero sin ese cuello de botella cuesta céntimos por llamada.
+    parte relevante de los casos (medido en las pasadas de sep-2026).
+    Claude es de pago, pero no tiene ese cuello de botella y cuesta
+    céntimos por llamada.
 
     Claude no tiene modo JSON forzado como Gemini: a veces envuelve la
     respuesta en una valla ```json. La quito aquí para que el caller
     reciba JSON limpio siempre.
 
-    max_tokens=8000: con 2000 el Auditor devolvía el JSON cortado en 3 de
-    10 llamadas, y con 4000 volvió a pasar en 2 (llm_calls registró
-    tokens_salida == tope exacto en todas). Desde que las citas llevan
-    también su traducción (cita_es) la media del Detective es ~3.000
-    tokens y el máximo tocó 4000. Solo pagas los tokens que el modelo usa
+    max_tokens=8000: con 2000 el Auditor (el de la v1) devolvía el JSON
+    cortado en 3 llamadas, y con 4000 volvió a pasar en 2 (llm_calls
+    registró tokens_salida == tope exacto en todas). Desde que las citas
+    llevan también su traducción (cita_es) la media del Detective es
+    ~2.700 tokens y el máximo tocó 4000. Solo pagas los tokens que el modelo usa
     de verdad, así que subir el tope no encarece las respuestas que ya
     cabían.
     """
@@ -602,12 +631,72 @@ def llamar_claude(prompt: str) -> str:
     )
 
 
+NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
+NVIDIA_MODELO_POR_DEFECTO = "nvidia/nemotron-3-ultra-550b-a55b"
+
+
+def llamar_nemotron(prompt: str) -> str:
+    """
+    Llamo a Nemotron por la API de NVIDIA (compatible con OpenAI). Es un proveedor
+    OPCIONAL y apagado por defecto: ni el Detective ni el Auditor lo usan salvo que se
+    pida el modelo "nemotron" a mano. Existe porque en las pruebas de nov-2026
+    (docs/registro-experimentos.md, 16 nov) funcionó como tercer auditor: 50 de 50 respuestas
+    con JSON válido y 92 % de citas con soporte. Un Nemotron anterior, vía OpenRouter,
+    se retiró en sep-2026 por JSON roto y errores 429/503: esa tasa de fallo se sigue
+    midiendo en llm_calls como la de cualquier otro modelo.
+
+    NVIDIA_API_KEY y, si se quiere otro modelo, NVIDIA_MODEL salen del entorno. El plan
+    de prueba gratuito no publica sus límites de uso. Sin modo JSON forzado (como
+    Claude): se pide JSON en el prompt y se quita la valla ```json si la hay. Sin
+    razonamiento (enable_thinking=false) y temperatura 0, como en las pruebas.
+    Sin dependencias nuevas: solo la librería estándar.
+    """
+    import urllib.error
+    import urllib.request
+
+    clave = os.environ["NVIDIA_API_KEY"].strip()
+    modelo = os.environ.get("NVIDIA_MODEL", "").strip() or NVIDIA_MODELO_POR_DEFECTO
+    cuerpo = {
+        "model": modelo,
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": 8000,
+        "temperature": 0,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    peticion = urllib.request.Request(
+        NVIDIA_URL, data=json.dumps(cuerpo).encode("utf-8"),
+        headers={"Authorization": f"Bearer {clave}", "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(peticion, timeout=300) as r:
+            datos = json.load(r)
+    except urllib.error.HTTPError as e:
+        # El texto lleva el código HTTP para que clasificar_error lo reconozca (429, 503...).
+        # Nunca la clave: solo el cuerpo del error que devuelve el servidor.
+        raise RuntimeError(f"nemotron HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:150]}") from None
+    eleccion = datos["choices"][0]
+    texto = (eleccion["message"].get("content") or "").strip()
+    if texto.startswith("```"):
+        texto = texto.split("\n", 1)[1] if "\n" in texto else texto
+        if texto.rstrip().endswith("```"):
+            texto = texto.rstrip()[:-3]
+    uso = datos.get("usage") or {}
+    return RespuestaLLM(
+        texto.strip(),
+        tokens_entrada=uso.get("prompt_tokens"),
+        tokens_salida=uso.get("completion_tokens"),
+        motivo_fin=eleccion.get("finish_reason"),
+    )
+
+
 def llamar_modelo(modelo: str, prompt: str) -> str:
     """Despacho único: todos los scripts llaman a los LLM por aquí."""
     if modelo == "gemini":
         return llamar_gemini(prompt)
     if modelo == "claude":
         return llamar_claude(prompt)
+    if modelo == "nemotron":
+        return llamar_nemotron(prompt)
     raise ValueError(f"Modelo desconocido: {modelo}")
 
 
@@ -718,6 +807,26 @@ def ejecutar_detective(conn, ticker: str, modelo: str) -> dict: #Función princi
         )
         return None
 
+    # El JSON puede estar bien formado y aun así no traer un veredicto de los
+    # tres permitidos. Antes un veredicto ausente se sustituía en silencio por
+    # INTERESANTE y se guardaba como si lo hubiera dicho el modelo: un análisis
+    # sin veredicto no vale, se cuenta como fallo (y gasta del tope de reintentos).
+    veredicto = normalizar_veredicto(respuesta_json.get("veredicto_preliminar"))
+    if veredicto is None:
+        registrar_llamada_llm(
+            origen="detective", modelo=modelo, ticker=ticker,
+            tokens_entrada=getattr(texto_respuesta, "tokens_entrada", None),
+            tokens_salida=getattr(texto_respuesta, "tokens_salida", None),
+            segundos=time.time() - t0, exito=False,
+            tipo_error=describir_veredicto_invalido(respuesta_json.get("veredicto_preliminar")),
+        )
+        log.error(
+            f"{ticker} ({modelo}): el modelo no dio un veredicto válido "
+            f"({respuesta_json.get('veredicto_preliminar')!r}) — descarto el análisis"
+        )
+        return None
+    respuesta_json["veredicto_preliminar"] = veredicto
+
     registrar_llamada_llm(
         origen="detective", modelo=modelo, ticker=ticker,
         tokens_entrada=getattr(texto_respuesta, "tokens_entrada", None),
@@ -756,8 +865,15 @@ def ejecutar_detective(conn, ticker: str, modelo: str) -> dict: #Función princi
     }
 
 
-def guardar_resultado(conn, empresa_id: int, modelo: str, resultado: dict): #Funcion que guarda el resultado del análisis en la base de datos y notifica por Telegram.
-    veredicto = resultado["respuesta_llm"].get("veredicto_preliminar", "INTERESANTE")
+def guardar_resultado(conn, empresa_id: int, modelo: str, resultado: dict) -> bool:
+    """Guardo el análisis en la base de datos y aviso por Telegram. Devuelvo True si
+    quedó guardado y False si no: quien me llama tiene que saberlo, porque un
+    análisis que se pagó y no se guardó no puede contarse como hecho. El aviso de
+    Telegram va aparte y su fallo no afecta a eso: el análisis ya está guardado."""
+    veredicto = normalizar_veredicto(resultado["respuesta_llm"].get("veredicto_preliminar"))
+    if veredicto is None:
+        log.error("No guardo el resultado del Detective: no trae un veredicto válido")
+        return False
     if resultado["verificacion_citas"]["alucinacion_detectada"]:
         veredicto = "ALUCINACION"
 
@@ -777,10 +893,17 @@ def guardar_resultado(conn, empresa_id: int, modelo: str, resultado: dict): #Fun
             )
         )
         conn.commit()
+    except Exception as e:
+        conn.rollback()
+        log.error(f"No pude guardar resultado del Detective: {e}")
+        return False
+    finally:
+        cur.close()
 
-        # Aviso por Telegram DESPUÉS del commit — no quiero avisar de un
-        # análisis que luego falló al guardarse. Si Telegram no está
-        # configurado, notificar_analisis lo dice en el log y sigue.
+    # Aviso por Telegram DESPUÉS del commit — no quiero avisar de un análisis
+    # que luego falló al guardarse. Va fuera del try de arriba: si Telegram
+    # falla, el análisis sigue guardado y no debo devolver False ni deshacerlo.
+    try:
         contexto = resultado["contexto"]
         verificacion = resultado["verificacion_citas"]
         notificar_analisis(
@@ -794,10 +917,8 @@ def guardar_resultado(conn, empresa_id: int, modelo: str, resultado: dict): #Fun
             extra=resultado["respuesta_llm"].get("catalizador_no_obvio"),
         )
     except Exception as e:
-        conn.rollback()
-        log.error(f"No pude guardar resultado del Detective: {e}")
-    finally:
-        cur.close()
+        log.warning(f"Detective guardado, pero el aviso por Telegram falló: {e}")
+    return True
 
 
 def main(): #Función principal que se ejecuta al correr el script desde la línea de comandos.
@@ -810,7 +931,8 @@ def main(): #Función principal que se ejecuta al correr el script desde la lín
     try:
         resultado = ejecutar_detective(conn, args.ticker, args.modelo)
         if resultado:
-            guardar_resultado(conn, resultado["contexto"]["empresa_id"], args.modelo, resultado)
+            if not guardar_resultado(conn, resultado["contexto"]["empresa_id"], args.modelo, resultado):
+                raise SystemExit(1)   # el análisis se pagó y no se guardó: que se note
             print(json.dumps(resultado["respuesta_llm"], indent=2, ensure_ascii=False))
     finally:
         conn.close() #Garantizo que la conexión se cierra aunque haya errores.

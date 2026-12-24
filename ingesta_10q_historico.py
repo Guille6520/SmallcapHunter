@@ -4,6 +4,9 @@ para el RAG de la Capa 3, usando una muestra de las empresas que
 validacion_historica.py confirmó que de verdad tuvieron el patrón
 cuando eran pequeñas.
 
+SCRIPT DE INVESTIGACIÓN, NO FORMA PARTE DEL PASO DIARIO: se ejecuta a mano y el
+orquestador no lo lanza (el que sí corre en cada pasada es ingesta_10q.py).
+
 Esto es distinto de ingesta_10q.py en un punto crítico: aquél trae el
 10-Q MÁS RECIENTE de hoy, que tiene sentido para las candidatas
 actuales. Aquí necesito el 10-Q DE LA ÉPOCA del cluster — si Bloom
@@ -30,7 +33,7 @@ import psycopg2
 
 from ingesta_10q import (
     SEC_HEADERS, descargar_y_extraer_mda, encontrar_trimestre_correspondiente,
-    guardar_texto_mda,
+    guardar_texto_mda, asegurar_columnas,
 )
 from dotenv import load_dotenv
 
@@ -47,7 +50,7 @@ log = logging.getLogger(__name__)
 
 DB_CONFIG = {
     "host":     os.getenv("DB_HOST", "127.0.0.1"),
-    "port":     os.getenv("DB_PORT", "5432"),
+    "port":     os.getenv("DB_PORT", "5434"),
     "dbname":   os.getenv("DB_NAME", "smallcap_hunter"),
     "user":     os.getenv("DB_USER", "postgres"),
     "password": os.getenv("DB_PASSWORD", ""),
@@ -128,6 +131,7 @@ def obtener_10q_en_fecha(cik: str, fecha_objetivo):
             formularios = bloque.get("form", [])
             accessions = bloque.get("accessionNumber", [])
             fechas = bloque.get("filingDate", [])
+            cierres = bloque.get("reportDate", [])
             documentos = bloque.get("primaryDocument", [])
             for i, forma in enumerate(formularios):
                 if forma != "10-Q":
@@ -139,6 +143,7 @@ def obtener_10q_en_fecha(cik: str, fecha_objetivo):
                     mejor = {
                         "accession": accessions[i],
                         "fecha_filing": fecha_filing,
+                        "fecha_cierre": cierres[i],
                         "documento": documentos[i],
                     }
             return mejor
@@ -196,6 +201,7 @@ def main():
     log.info(f"Muestra a procesar: {len(muestra)} (repartida en el tiempo)")
 
     conn = conectar_db()
+    asegurar_columnas(conn)
     cur = conn.cursor()
 
     con_seccion_exacta, con_fallback, sin_filing, errores = 0, 0, 0, 0
@@ -239,7 +245,7 @@ def main():
                 continue
 
             trimestre = encontrar_trimestre_correspondiente(
-                conn, empresa_id, filing["fecha_filing"]
+                conn, empresa_id, filing["fecha_cierre"]
             )
             if not trimestre:
                 log.warning(f"{ticker}: sin trimestre XBRL con el que emparejar")
@@ -247,7 +253,9 @@ def main():
                 continue
 
             metrica_id, anio, trim = trimestre
-            guardar_texto_mda(conn, metrica_id, texto)
+            if not guardar_texto_mda(conn, metrica_id, texto, filing["accession"]):
+                errores += 1
+                continue
 
             if encontrado:
                 con_seccion_exacta += 1

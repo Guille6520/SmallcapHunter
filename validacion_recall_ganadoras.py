@@ -3,6 +3,9 @@ validacion_recall_ganadoras.py — el test del recall: de las empresas
 que SÍ multiplicaron desde small cap dentro de mi ventana de datos,
 ¿cuántas mostraron mi señal (cluster de insiders) ANTES de subir?
 
+SCRIPT DE INVESTIGACIÓN, NO FORMA PARTE DEL PIPELINE: se ejecuta a mano; el
+orquestador y el dashboard no lo usan.
+
 Nota de nombre: se llamó test_ganadoras.py originalmente, pero es un
 experimento de validación (30-60 min, red + BD), no un test unitario —
 lo renombré para que pytest no lo confunda con la suite de tests/
@@ -10,7 +13,7 @@ lo renombré para que pytest no lo confunda con la suite de tests/
 que esto es lo que corre en CI.
 
 Por qué existe: la pregunta "¿habría cazado a Tesla/Amazon/Netflix?" no
-tiene respuesta científica — su fase pre-explosiva es anterior al Form 4
+tiene respuesta científica — su fase de inflexión es anterior al Form 4
 electrónico (2003) y al XBRL fiable (2012), o nunca fueron small caps
 cotizadas (Spotify debutó valiendo 26.000M). La pregunta contestable es
 esta: entre las GANADORAS REALES de mi propia ventana de datos, ¿qué
@@ -75,7 +78,7 @@ logging.getLogger("yfinance").setLevel(logging.CRITICAL)
 
 DB_CONFIG = {
     "host":     os.getenv("DB_HOST", "127.0.0.1"),
-    "port":     os.getenv("DB_PORT", "5432"),
+    "port":     os.getenv("DB_PORT", "5434"),
     "dbname":   os.getenv("DB_NAME", "smallcap_hunter"),
     "user":     os.getenv("DB_USER", "postgres"),
     "password": os.getenv("DB_PASSWORD", ""),

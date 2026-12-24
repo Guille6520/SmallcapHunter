@@ -3,6 +3,9 @@ validacion_historica.py — reconstruyo el market cap REAL que tenía
 cada empresa en el momento exacto en que detecté un cluster de
 insiders, en vez de usar el market cap de HOY.
 
+SCRIPT DE INVESTIGACIÓN, NO FORMA PARTE DEL PIPELINE: se ejecuta a mano y produce
+validadas_historicas.csv, que usan los demás scripts de validación y backtest.
+
 Esto corrige el problema que vimos en descubrir_clusters_historicos.py:
 esa lista mezclaba empresas que YA eran gigantes cuando ocurrió el
 cluster (McDonald's, Qualcomm, Mondelez...) con empresas que de verdad
@@ -57,7 +60,7 @@ log = logging.getLogger(__name__)
 
 DB_CONFIG = {
     "host":     os.getenv("DB_HOST", "127.0.0.1"),
-    "port":     os.getenv("DB_PORT", "5432"),
+    "port":     os.getenv("DB_PORT", "5434"),
     "dbname":   os.getenv("DB_NAME", "smallcap_hunter"),
     "user":     os.getenv("DB_USER", "postgres"),
     "password": os.getenv("DB_PASSWORD", ""),

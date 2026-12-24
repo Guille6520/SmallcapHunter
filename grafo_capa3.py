@@ -22,7 +22,7 @@ Quién usa este módulo:
     `auditor.py` por separado — así la pasada automática de 48h también
     corre sobre el grafo, no es una demo aislada.
   - api.py lo invoca en proceso (import directo) desde el endpoint
-    POST /analizar/{ticker}.
+    POST /candidatas/{ticker}/analizar.
   - Uso manual desde la terminal, para un ticker suelto:
       python grafo_capa3.py --ticker XXXX
       python grafo_capa3.py --ticker XXXX --modelos claude
@@ -37,6 +37,7 @@ from langgraph.graph import StateGraph, START, END
 
 import detective
 import auditor
+from interruptores import auditor_activo
 
 logging.basicConfig(
     level=logging.INFO,
@@ -88,9 +89,14 @@ def _nodo_detective(modelo: str, campo_resultado: str, campo_fallo: str):
             if not resultado:
                 return {campo_fallo: True}
 
-            detective.guardar_resultado(
+            # Un análisis que no se guardó no cuenta como hecho: sin esto el
+            # orquestador lo daba por bueno y la llamada, ya pagada, se perdía
+            # sin que nada lo dijera.
+            if not detective.guardar_resultado(
                 conn, resultado["contexto"]["empresa_id"], modelo, resultado
-            )
+            ):
+                log.error(f"Detective ({modelo}) sobre {state['ticker']}: el análisis no se pudo guardar")
+                return {campo_fallo: True}
             return {campo_resultado: resultado}
         finally:
             conn.close()
@@ -108,6 +114,10 @@ def nodo_auditor(state: EstadoCapa3) -> dict:
     ejecutar_auditor tal cual, que ya sabe saltar lo que no tenga
     análisis previo guardado.
     """
+    if not auditor_activo(state["conn"]):
+        log.info(f"{state['ticker']}: el Auditor está apagado (configuracion.auditor_activo) — no audito")
+        return {"auditorias_guardadas": []}
+
     if state.get("fallo_claude") and state.get("fallo_gemini"):
         log.warning(f"{state['ticker']}: los dos Detectives fallaron — no hay nada que auditar")
         return {"auditorias_guardadas": []}
@@ -118,10 +128,12 @@ def nodo_auditor(state: EstadoCapa3) -> dict:
         log.error(f"Auditor sobre {state['ticker']}: excepción — {e}")
         return {"auditorias_guardadas": []}
 
-    for r in resultados:
-        auditor.guardar_resultado_auditor(state["conn"], r)
+    # Solo cuento como guardadas las que de verdad se guardaron.
+    guardadas = [r for r in resultados if auditor.guardar_resultado_auditor(state["conn"], r)]
+    if len(guardadas) < len(resultados):
+        log.error(f"{state['ticker']}: {len(resultados) - len(guardadas)} auditoría(s) obtenidas no se pudieron guardar")
 
-    return {"auditorias_guardadas": resultados}
+    return {"auditorias_guardadas": guardadas}
 
 
 def construir_grafo():

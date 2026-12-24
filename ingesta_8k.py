@@ -4,7 +4,7 @@ ingesta_8k.py — descargo y guardo los eventos materiales (8-K) de los
 
 El 10-Q me cuenta el trimestre; el 8-K me cuenta lo que pasa ENTRE
 trimestres: contratos importantes, cambios de directivos, ampliaciones
-de capital. Para una tesis de "fase pre-explosiva" eso es justo el tipo
+de capital. Para una tesis de "fase de inflexión" eso es justo el tipo
 de catalizador que el MD&A todavía no recoge.
 
 El problema de los 8-K es el ruido: una small cap presenta 20-40 al año
@@ -61,7 +61,7 @@ log = logging.getLogger(__name__)
 
 DB_CONFIG = {
     "host":     os.getenv("DB_HOST", "127.0.0.1"),
-    "port":     os.getenv("DB_PORT", "5432"),
+    "port":     os.getenv("DB_PORT", "5434"),
     "dbname":   os.getenv("DB_NAME", "smallcap_hunter"),
     "user":     os.getenv("DB_USER", "postgres"),
     "password": os.getenv("DB_PASSWORD", ""),
@@ -336,7 +336,9 @@ def obtener_candidatas_finales(conn, ticker: str = None) -> list:
     try:
         if ticker:
             cur.execute(
-                "select id, cik, ticker from empresas where ticker = %s", (ticker,)
+                "select id, cik, ticker from empresas where ticker = %s "
+                "order by activa desc, (select max(i.fecha_transaccion) from insider_transactions i "
+                "where i.empresa_id = empresas.id) desc nulls last, id desc limit 1", (ticker,)
             )
         else:
             cur.execute("select valor from configuracion where clave = 'score_minimo_llm'")

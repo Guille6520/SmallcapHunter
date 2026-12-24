@@ -2,10 +2,9 @@
 ingesta_10q.py — descargo y guardo el texto narrativo (MD&A, Item 2)
 del 10-Q más reciente de cada candidata final.
 
-Este es el hueco que no habíamos cerrado: todo lo que tengo hasta ahora
-es XBRL (números estructurados) y Form 4 (transacciones) — pero el RAG
-que diseñé desde el principio necesita el texto narrativo real, que
-viene de un endpoint distinto de la SEC y nunca lo había descargado.
+Por qué existe: XBRL (números estructurados) y Form 4 (transacciones) no
+traen el texto narrativo, y tanto el Detective como el RAG lo necesitan.
+Ese texto viene de otro endpoint de la SEC (el propio filing del 10-Q).
 
 Qué hago, paso a paso:
   1. Consulto el índice de filings de la empresa (mismo endpoint
@@ -14,14 +13,13 @@ Qué hago, paso a paso:
   3. Intento aislar la sección "Item 2 — MD&A" con una búsqueda de
      patrones de encabezado. Si no la encuentro, guardo el documento
      completo como fallback — documentado, no oculto
-  4. Emparejo el texto con el trimestre correcto de metricas_trimestrales
-     (el trimestre cuya fecha_fin sea la más cercana anterior a la fecha
-     de filing — un 10-Q siempre se presenta semanas después de que
-     cierre el trimestre que describe)
-  5. Guardo el texto en la columna texto_mda. El embedding lo dejo para
-     un paso posterior aparte (generar_embeddings_rag.py), porque
-     depende de qué proveedor de embeddings se decida usar (Claude/Gemini
-     no son OpenAI).
+  4. Emparejo el texto con su trimestre de metricas_trimestrales por la
+     fecha de cierre que declara la SEC (reportDate). Si ese trimestre aún
+     no está en la base, aviso y NO guardo nada: antes cogía el último
+     trimestre que hubiera, y el informe nuevo pisaba el texto del anterior
+  5. Guardo el texto en texto_mda, con el número de informe del que sale y
+     la fecha en que cambió. El embedding lo dejo para un paso posterior
+     aparte (generar_embeddings_rag.py, con Gemini)
 
 No genero ningún embedding aquí a propósito — separar "conseguir el
 texto limpio" de "vectorizarlo" evita mezclar dos decisiones distintas
@@ -38,7 +36,8 @@ import re
 import time
 import logging
 import argparse
-from datetime import datetime
+from collections import Counter
+from datetime import date, datetime, timedelta
 
 import requests
 import psycopg2
@@ -58,7 +57,7 @@ log = logging.getLogger(__name__)
 
 DB_CONFIG = {
     "host":     os.getenv("DB_HOST", "127.0.0.1"),
-    "port":     os.getenv("DB_PORT", "5432"),
+    "port":     os.getenv("DB_PORT", "5434"),
     "dbname":   os.getenv("DB_NAME", "smallcap_hunter"),
     "user":     os.getenv("DB_USER", "postgres"),
     "password": os.getenv("DB_PASSWORD", ""),
@@ -71,6 +70,12 @@ SEC_HEADERS = {
     "User-Agent": f"SmallCapHunter {os.getenv('SEC_CONTACT_EMAIL', 'configura-SEC_CONTACT_EMAIL@en-tu-.env')}"
 }
 PAUSA_ENTRE_REQUESTS = 0.15
+
+# Margen entre la fecha de cierre que declara la SEC y la del trimestre en XBRL.
+# Suelen coincidir; los años fiscales de 52/53 semanas pueden bailar unos días.
+# Muy por debajo de los ~90 días que separan dos trimestres.
+TOLERANCIA_CIERRE_DIAS = 10
+TRIMESTRES_A_CARGAR = 12
 
 # Patrones de encabezado para localizar el inicio y fin del Item 2.
 # Los filers redactan esto de formas ligeramente distintas, así que
@@ -155,8 +160,9 @@ def conectar_db():
 def obtener_ultimo_10q(cik: str):
     """
     Consulto el índice de filings de la SEC y devuelvo los datos del
-    10-Q más reciente: accession number, fecha de filing, y el nombre
-    del documento principal. Devuelvo None si no encuentro ninguno.
+    10-Q más reciente: accession number, fecha de filing, fecha de cierre
+    del trimestre que describe (reportDate) y el nombre del documento
+    principal. Devuelvo None si no encuentro ninguno.
     """
     url = f"https://data.sec.gov/submissions/CIK{cik}.json"
     try:
@@ -170,6 +176,7 @@ def obtener_ultimo_10q(cik: str):
         formularios = recientes.get("form", [])
         accessions = recientes.get("accessionNumber", [])
         fechas = recientes.get("filingDate", [])
+        cierres = recientes.get("reportDate", [])
         documentos = recientes.get("primaryDocument", [])
 
         for i, forma in enumerate(formularios):
@@ -177,6 +184,7 @@ def obtener_ultimo_10q(cik: str):
                 return {
                     "accession": accessions[i],
                     "fecha_filing": fechas[i],
+                    "fecha_cierre": cierres[i],
                     "documento": documentos[i],
                 }
         return None
@@ -270,43 +278,143 @@ def descargar_y_extraer_mda(cik: str, accession: str, documento: str) -> tuple:
         return None, False
 
 
-def encontrar_trimestre_correspondiente(conn, empresa_id: int, fecha_filing_str: str):
+_MESES = ("january", "february", "march", "april", "may", "june", "july", "august",
+          "september", "october", "november", "december")
+_PATRON_CIERRE = re.compile(
+    r"(?:months?|quarters?|weeks?|periods?)\s+ended\s+(?:on\s+)?(" + "|".join(_MESES)
+    + r")\s+(\d{1,2}),?\s+(20\d\d)", re.IGNORECASE)
+
+
+def cierre_declarado(texto: str):
     """
-    Busco el trimestre de metricas_trimestrales cuya fecha_fin sea la
-    más cercana ANTERIOR a la fecha de filing. Un 10-Q se presenta
-    semanas después de que cierre el trimestre que describe, así que
-    nunca debería emparejarse con un trimestre posterior a su propia
-    fecha de presentación.
+    De qué trimestre dice ser el propio texto, por las fechas que aparecen como
+    «three months ended September 30, 2026». None si no lo dice así. Cojo la más
+    reciente de las que se REPITEN: el trimestre propio sale decenas de veces, y
+    una fecha futura citada de pasada (un convenio de deuda), una o dos.
+
+    Medido con los 322 informes correctos que bajé de la SEC en dic-2026: acierta
+    en 316 y en 6 no encuentra ninguna fecha. No usa nada de lo que uso para guardarlo, y por eso sirve para
+    comprobar que lo guardé donde tocaba (alertas.py).
     """
-    fecha_filing = datetime.strptime(fecha_filing_str, "%Y-%m-%d").date()
+    fechas = Counter()
+    for mes, dia, anio in _PATRON_CIERRE.findall(texto or ""):
+        try:
+            fechas.update([date(int(anio), _MESES.index(mes.lower()) + 1, int(dia))])
+        except ValueError:      # "June 31": una errata del informe no es una fecha
+            continue
+    minimo = max(fechas.values(), default=0) / 4
+    return max((f for f, n in fechas.items() if n >= minimo), default=None)
+
+
+def encontrar_trimestre_correspondiente(conn, empresa_id: int, fecha_cierre_str: str):
+    """
+    Busco el trimestre de metricas_trimestrales que cierra en la fecha que
+    el 10-Q declara (reportDate), con unos días de margen. Si no está,
+    devuelvo None y quien me llama no guarda nada.
+
+    Antes emparejaba con el último trimestre anterior a la fecha de
+    presentación. Cuando el XBRL del trimestre nuevo aún no estaba en la
+    base, eso era el trimestre ANTERIOR: el informe de septiembre se
+    guardaba encima del de junio, y el Auditor comprobaba los análisis
+    contra un documento que el Detective nunca vio.
+    """
+    if not fecha_cierre_str:
+        return None
+    cierre = datetime.strptime(fecha_cierre_str, "%Y-%m-%d").date()
+    margen = timedelta(days=TOLERANCIA_CIERRE_DIAS)
     cur = conn.cursor()
     try:
         cur.execute(
             """
             select id, anio_fiscal, trimestre
             from metricas_trimestrales
-            where empresa_id = %s and fecha_fin <= %s
-            order by fecha_fin desc
+            where empresa_id = %s and fecha_fin between %s and %s
+            order by abs(fecha_fin - %s)
             limit 1
             """,
-            (empresa_id, fecha_filing)
+            (empresa_id, cierre - margen, cierre + margen, cierre)
         )
         return cur.fetchone()
     finally:
         cur.close()
 
 
-def guardar_texto_mda(conn, metrica_id: int, texto: str):
+def cargar_trimestre_que_falta(conn, empresa_id: int, cik: str, fecha_cierre: str):
+    """
+    El orquestador carga los trimestres antes de los filtros, pero una empresa
+    puede entrar como candidata DESPUÉS, en esa misma pasada (IBIO, 22-dic), y
+    llegar aquí sin el suyo. Lo cargo y vuelvo a buscar. Si aun así no está
+    (la SEC tarda en publicar el XBRL), devuelvo None y no se guarda nada.
+    """
+    # Aquí dentro: enriquecedor_xbrl importa de este módulo.
+    from enriquecedor_xbrl import enriquecer_empresa
+    try:
+        enriquecer_empresa(conn, empresa_id, cik, TRIMESTRES_A_CARGAR)
+    except Exception as e:
+        conn.rollback()
+        log.warning(f"No pude cargar los trimestres de CIK {cik}: {e}")
+        return None
+    return encontrar_trimestre_correspondiente(conn, empresa_id, fecha_cierre)
+
+
+def asegurar_columnas(conn):
+    """
+    Añado las columnas de procedencia del texto a una base creada con el
+    schema anterior. Miro antes si faltan: un alter table pide un bloqueo
+    exclusivo de la tabla aunque no tenga nada que hacer.
+    """
     cur = conn.cursor()
     try:
         cur.execute(
-            "update metricas_trimestrales set texto_mda = %s where id = %s",
-            (texto, metrica_id)
+            """
+            select count(*) from information_schema.columns
+            where table_schema = current_schema()
+              and table_name = 'metricas_trimestrales'
+              and column_name in ('texto_mda_accession', 'texto_mda_fecha')
+            """
+        )
+        if cur.fetchone()[0] < 2:
+            cur.execute(
+                """
+                alter table metricas_trimestrales
+                    add column if not exists texto_mda_accession varchar(25),
+                    add column if not exists texto_mda_fecha timestamp
+                """
+            )
+        conn.commit()
+    finally:
+        cur.close()
+
+
+def guardar_texto_mda(conn, metrica_id: int, texto: str, accession: str) -> bool:
+    """
+    Guardo el texto y de qué informe sale. texto_mda_fecha solo avanza si el
+    texto CAMBIA: es lo que dispara un análisis nuevo y lo que le dice al
+    Auditor que un análisis anterior se escribió con otro documento. Si el
+    texto cambia, el embedding que había describe el antiguo: lo vacío para
+    que generar_embeddings_rag.py lo rehaga.
+    """
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            update metricas_trimestrales set
+                texto_mda_fecha = case when texto_mda is distinct from %(texto)s
+                                       then now() else texto_mda_fecha end,
+                embedding = case when texto_mda is distinct from %(texto)s
+                                 then null else embedding end,
+                texto_mda_accession = %(accession)s,
+                texto_mda = %(texto)s
+            where id = %(id)s
+            """,
+            {"texto": texto, "accession": accession, "id": metrica_id}
         )
         conn.commit()
+        return True
     except Exception as e:
         conn.rollback()
         log.error(f"No pude guardar texto_mda para métrica {metrica_id}: {e}")
+        return False
     finally:
         cur.close()
 
@@ -316,7 +424,9 @@ def obtener_candidatas_finales(conn, ticker: str = None) -> list:
     try:
         if ticker:
             cur.execute(
-                "select id, cik, ticker from empresas where ticker = %s", (ticker,)
+                "select id, cik, ticker from empresas where ticker = %s "
+                "order by activa desc, (select max(i.fecha_transaccion) from insider_transactions i "
+                "where i.empresa_id = empresas.id) desc nulls last, id desc limit 1", (ticker,)
             )
         else:
             # Leo el corte de la tabla configuracion en vez de tenerlo
@@ -353,16 +463,32 @@ def main():
     conn = conectar_db()
 
     try:
+        asegurar_columnas(conn)
         candidatas = obtener_candidatas_finales(conn, args.ticker)
         log.info(f"Empresas a procesar: {len(candidatas)}")
 
         con_seccion_exacta, con_fallback, sin_filing, errores = 0, 0, 0, 0
+        sin_trimestre = []
 
         for empresa_id, cik, ticker in candidatas:
             filing = obtener_ultimo_10q(cik)
             if not filing:
                 log.warning(f"{ticker}: sin 10-Q encontrado")
                 sin_filing += 1
+                time.sleep(PAUSA_ENTRE_REQUESTS)
+                continue
+
+            # Emparejo ANTES de descargar: si el trimestre no está, me ahorro
+            # el documento.
+            trimestre = encontrar_trimestre_correspondiente(
+                conn, empresa_id, filing["fecha_cierre"]
+            ) or cargar_trimestre_que_falta(conn, empresa_id, cik, filing["fecha_cierre"])
+            if not trimestre:
+                log.warning(
+                    f"{ticker}: el 10-Q cierra el {filing['fecha_cierre']} y ese trimestre no "
+                    f"está en la base — ni en el XBRL de la SEC — no guardo el texto"
+                )
+                sin_trimestre.append(ticker)
                 time.sleep(PAUSA_ENTRE_REQUESTS)
                 continue
 
@@ -375,16 +501,10 @@ def main():
                 errores += 1
                 continue
 
-            trimestre = encontrar_trimestre_correspondiente(
-                conn, empresa_id, filing["fecha_filing"]
-            )
-            if not trimestre:
-                log.warning(f"{ticker}: sin trimestre XBRL con el que emparejar el 10-Q")
-                sin_filing += 1
-                continue
-
             metrica_id, anio, trim = trimestre
-            guardar_texto_mda(conn, metrica_id, texto)
+            if not guardar_texto_mda(conn, metrica_id, texto, filing["accession"]):
+                errores += 1
+                continue
 
             if encontrado:
                 con_seccion_exacta += 1
@@ -400,7 +520,8 @@ def main():
             f"\nResumen final:\n"
             f"  Sección MD&A aislada correctamente: {con_seccion_exacta}\n"
             f"  Fallback (documento completo):      {con_fallback}\n"
-            f"  Sin 10-Q o sin trimestre para emparejar: {sin_filing}\n"
+            f"  Sin 10-Q:                           {sin_filing}\n"
+            f"  Trimestre aún sin cargar:           {len(sin_trimestre)} {', '.join(sin_trimestre)}\n"
             f"  Errores:                            {errores}"
         )
 

@@ -154,10 +154,12 @@ create table metricas_trimestrales (
     -- Periodo fiscal, no calendario. Q1 de Apple es enero-marzo
     -- pero el Q1 de muchas otras empieza en octubre. Uso año y trimestre
     -- fiscal para evitar confusiones al comparar entre empresas.
+    -- Son solo una etiqueta para leer: lo que identifica el trimestre es
+    -- fecha_fin (ver la clave única de abajo).
     anio_fiscal integer not null,
     trimestre   integer not null check (trimestre between 1 and 4),
     fecha_inicio date,
-    fecha_fin    date,
+    fecha_fin    date not null,
 
     -- Revenue bruto. Lo que busco no es que sea alto sino que la tasa
     -- de crecimiento esté subiendo trimestre a trimestre. El crecimiento
@@ -203,6 +205,13 @@ create table metricas_trimestrales (
     -- también el texto original que representa.
     texto_mda           text,
 
+    -- De qué informe sale ese texto y cuándo cambió por última vez. Sin
+    -- esto no había forma de saber que el 10-Q nuevo había pisado al
+    -- anterior, ni de que un análisis se escribió con otro documento.
+    -- texto_mda_fecha posterior al último análisis = toca analizar otra vez.
+    texto_mda_accession varchar(25),
+    texto_mda_fecha     timestamp,
+
     -- El embedding del texto narrativo del 10-Q de este trimestre.
     -- Capa 4 (RAG): generar_embeddings_rag.py rellena esta columna a
     -- partir de texto_mda (gemini-embedding-001, 1536 dims fijadas por
@@ -214,10 +223,12 @@ create table metricas_trimestrales (
     -- contexto adicional (ver embeddings.py).
     embedding           vector(1536),
 
-    unique (empresa_id, anio_fiscal, trimestre)
+    -- Por fecha de cierre y no por año y trimestre fiscal: la SEC etiqueta
+    -- cada dato con el año del informe que lo publica, así que el mismo
+    -- trimestre cambia de etiqueta al salir como comparativa del siguiente.
+    constraint metricas_trimestrales_cierre_key unique (empresa_id, fecha_fin)
 );
 
-create index on metricas_trimestrales (empresa_id, anio_fiscal, trimestre);
 -- Sin este índice pgvector hace full scan. Con miles de trimestres
 -- históricos eso es inaceptable. ivfflat con lists=100 es el punto
 -- de equilibrio entre velocidad y precisión para este volumen.

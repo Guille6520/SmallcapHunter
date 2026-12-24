@@ -2,9 +2,10 @@
 orquestador.py — el sistema completo corriendo solo, de la ingesta al
 Telegram, sin que nadie tenga que ir empresa por empresa.
 
-Filosofía: los scripts de ingesta e ingesta/scoring NO se tocan — el
-orquestador los ejecuta en el mismo orden que la guía de pruebas (es la
-misma secuencia que harías a mano). La única pieza que sí cambia es la
+Filosofía: los scripts de ingesta y de scoring NO se tocan — el
+orquestador los ejecuta como subprocesos, en el mismo orden en que los
+lanzarías a mano (carga de Form 4, mercado, Capa 1, Capa 2, 10-Q, 8-K y
+13D/G). La única pieza que sí cambia es la
 fase de agentes: desde que existe grafo_capa3.py, la pasada de 48h ya
 no encadena `detective.py` x2 + `auditor.py` como tres subprocesos
 sueltos — invoca el grafo de LangGraph una vez por ticker (ver
@@ -25,7 +26,12 @@ pago y no tiene tope de cuota, pero sí cuesta dinero por llamada): tope
 de empresas por pasada (max_analisis_por_pasada) y
 pausa entre análisis (pausa_llm_segundos), ambos en la tabla
 configuracion. Si una pasada deja empresas pendientes, caerán en la
-siguiente — el sistema es de 48h, no de tiempo real.
+siguiente — el sistema es de 48h, no de tiempo real. Además, la pasada se
+recorta a lo que cabe en la cuota gratuita de Gemini del día (cuota_gemini.py).
+
+Cada pasada empieza con una copia de seguridad de la base (si toca, backup_db.py),
+guarda la foto de cambios justo después de puntuar y termina con el seguimiento
+personal (solo si está activado), el contexto de sector y la revisión de alertas.
 
 Cómo usarlo:
   # Una pasada completa ahora mismo:
@@ -64,7 +70,10 @@ load_dotenv()
 
 from notificador_telegram import enviar_telegram
 import cuota_gemini
+from ingesta_10q import asegurar_columnas as asegurar_columnas_mda
+from interruptores import auditor_encendido
 from verificador_citas import VERSION_PROTOCOLO
+from verificaciones import VERSION_AUDITOR, asegurar_esquema as asegurar_esquema_verificaciones
 
 logging.basicConfig(
     level=logging.INFO,
@@ -75,11 +84,16 @@ log = logging.getLogger(__name__)
 
 DB_CONFIG = {
     "host":     os.getenv("DB_HOST", "127.0.0.1"),
-    "port":     os.getenv("DB_PORT", "5432"),
+    "port":     os.getenv("DB_PORT", "5434"),
     "dbname":   os.getenv("DB_NAME", "smallcap_hunter"),
     "user":     os.getenv("DB_USER", "postgres"),
     "password": os.getenv("DB_PASSWORD", ""),
 }
+
+# Carpeta del proyecto. Los pasos se lanzan por su nombre de archivo (relativo), así que
+# se ejecutan con esta carpeta como directorio de trabajo: si el orquestador se arranca
+# desde otro sitio (el programador de tareas de Windows, un servicio), no fallan todos.
+RAIZ_PROYECTO = os.path.dirname(os.path.abspath(__file__))
 
 # Con cuántos tickers de mercado se conforma una pasada normal. El
 # refresh completo de ~10.000 tickers a 0.6s/ticker son casi 2 horas —
@@ -98,6 +112,25 @@ FALLOS_SEGUIDOS_PARA_RETIRAR = 3
 # roto (o cuyo texto desborda el contexto) gastaría llamadas en cada pasada.
 MAX_FALLOS_AUDITORIA_7D = 3
 
+# Lo mismo para el Detective: tras este número de fallos de un MISMO modelo con un
+# mismo ticker en los últimos 7 días, dejo de reintentar. Sin tope, un ticker cuyo
+# texto desborda el contexto o cuyo JSON sale siempre roto gastaría una llamada de
+# pago en cada pasada, para siempre. Los 429 y los 503 no cuentan (ver abajo).
+MAX_FALLOS_DETECTIVE_7D = 3
+
+# Tiempo máximo de un subproceso. Sin esto, un script colgado (un yfinance que no
+# contesta, una descarga de la SEC que se queda a medias) bloquea la pasada, y con
+# --daemon el sistema entero, para siempre y sin avisar. Los topes son holgados a
+# propósito: la ingesta de mercado en lote y el XBRL completo tardan, pero no horas
+# sin parar. Al saltar el tope, el subproceso se mata y el paso cuenta como fallido.
+TIMEOUT_PASO_SEGUNDOS = 4 * 3600
+TIMEOUT_GRAFO_SEGUNDOS = 20 * 60    # un ticker: dos Detectives y las auditorías
+
+# Pasos no críticos que fallaron en la pasada en curso. Un paso no crítico que falla
+# no para nada, y por eso mismo nadie se entera: aquí se anotan para que la revisión
+# de alertas del final los cuente en su único mensaje.
+PASOS_FALLIDOS = []
+
 
 def conectar_db():
     conn = psycopg2.connect(**DB_CONFIG)
@@ -111,7 +144,7 @@ def leer_configuracion_orquestador(conn) -> dict:
         cur.execute(
             "select clave, valor from configuracion where clave in "
             "('score_minimo_llm', 'max_analisis_por_pasada', "
-            "'pausa_llm_segundos', 'scheduler_horas', 'gemini_limite_diario')"
+            "'pausa_llm_segundos', 'scheduler_horas', 'gemini_limite_diario', 'auditor_activo')"
         )
         valores = dict(cur.fetchall())
         return {
@@ -121,6 +154,8 @@ def leer_configuracion_orquestador(conn) -> dict:
             "horas": int(valores.get("scheduler_horas", 48)),
             # 0 = sin límite (cuenta de Gemini con facturación)
             "gemini_limite": int(valores.get("gemini_limite_diario", cuota_gemini.LIMITE_DIARIO_POR_DEFECTO)),
+            # Encendido salvo que la tabla diga lo contrario: ver interruptores.py
+            "auditor_activo": auditor_encendido(valores.get("auditor_activo")),
         }
     finally:
         cur.close()
@@ -137,14 +172,19 @@ def ejecutar_paso(nombre: str, argumentos: list, critico: bool) -> bool:
     log.info(f">>> {nombre}: {' '.join(argumentos)}")
     inicio = time.time()
 
-    resultado = subprocess.run(comando)
+    try:
+        codigo = subprocess.run(comando, timeout=TIMEOUT_PASO_SEGUNDOS, cwd=RAIZ_PROYECTO).returncode
+    except subprocess.TimeoutExpired:
+        log.error(f">>> {nombre}: pasó de {TIMEOUT_PASO_SEGUNDOS // 3600} h sin terminar — lo mato")
+        codigo = "timeout"
     minutos = (time.time() - inicio) / 60
 
-    if resultado.returncode != 0:
+    if codigo != 0:
         if critico:
-            log.error(f">>> {nombre} FALLÓ (código {resultado.returncode}) — aborto la pasada")
+            log.error(f">>> {nombre} FALLÓ (código {codigo}) — aborto la pasada")
             return False
-        log.warning(f">>> {nombre} falló (código {resultado.returncode}) — sigo, no es crítico")
+        log.warning(f">>> {nombre} falló (código {codigo}) — sigo, no es crítico")
+        PASOS_FALLIDOS.append(nombre)
         return True
 
     log.info(f">>> {nombre} terminado en {minutos:.1f} min")
@@ -170,7 +210,16 @@ def ejecutar_grafo_paso(ticker: str, modelos: list) -> dict:
     log.info(f">>> grafo capa3 {ticker}: modelos={modelos}")
     inicio = time.time()
 
-    resultado = subprocess.run(comando, capture_output=True, text=True)
+    try:
+        resultado = subprocess.run(comando, capture_output=True, text=True, timeout=TIMEOUT_GRAFO_SEGUNDOS,
+                                   cwd=RAIZ_PROYECTO)
+    except subprocess.TimeoutExpired:
+        # Mismo tratamiento que un fallo del grafo: asumo que no salió ningún modelo
+        # y la pasada sigue con la siguiente empresa en vez de quedarse colgada.
+        log.error(f">>> grafo capa3 {ticker}: pasó de {TIMEOUT_GRAFO_SEGUNDOS // 60} min — lo mato")
+        exitos = {modelo: False for modelo in modelos}
+        exitos["auditorias_guardadas"] = 0
+        return exitos
     minutos = (time.time() - inicio) / 60
 
     salida = resultado.stdout or ""
@@ -217,8 +266,10 @@ def empresas_que_necesitan_analisis(conn, corte: int, limite: int) -> list:
     empresas se quedaron solo con el voto del otro modelo, y la versión anterior
     (que miraba "¿hay algún análisis?") las habría dado por completas
     para siempre. Ahora cada modelo tiene su propia condición: le toca
-    si nunca analizó la empresa o si hay datos nuevos (Form 4 de compra
-    o evento 8-K ingerido) desde SU último análisis.
+    si nunca analizó la empresa o si hay datos nuevos (Form 4 de compra,
+    evento 8-K o texto de un 10-Q nuevo) desde SU último análisis. Del 10-Q
+    miro solo el trimestre más reciente con texto, que es el que lee el
+    Detective: corregir uno antiguo no obliga a repetir nada.
 
     Identifico los análisis del Detective por su firma en el JSON
     (veredicto_preliminar) — así no los confundo con las filas de
@@ -259,18 +310,27 @@ def empresas_que_necesitan_analisis(conn, corte: int, limite: int) -> list:
             cross join (values ('claude'), ('gemini')) as m(modelo)
             left join detectives d
               on d.empresa_id = c.id and d.modelo_llm = m.modelo
-            where d.ultima is null
-               or d.version < %s
-               or exists (select 1 from eventos_8k ev
-                          where ev.empresa_id = c.id
-                            and ev.fecha_registro > d.ultima)
-               or exists (select 1 from insider_transactions it
-                          where it.empresa_id = c.id
-                            and it.tipo_transaccion = 'P'
-                            and it.fecha_registro > d.ultima)
+            where (d.ultima is null
+                   or d.version < %s
+                   or exists (select 1 from eventos_8k ev
+                              where ev.empresa_id = c.id
+                                and ev.fecha_registro > d.ultima)
+                   or exists (select 1 from insider_transactions it
+                              where it.empresa_id = c.id
+                                and it.tipo_transaccion = 'P'
+                                and it.fecha_registro > d.ultima)
+                   or (select mt.texto_mda_fecha from metricas_trimestrales mt
+                       where mt.empresa_id = c.id and mt.texto_mda is not null
+                       order by mt.fecha_fin desc limit 1) > d.ultima)
+              and (select count(*) from llm_calls l
+                   where l.origen = 'detective' and not l.exito
+                     and l.modelo = m.modelo
+                     and coalesce(l.tipo_error, '') !~ '^(cuota_429|sobrecarga_503|429|50[34]|529)'
+                     and l.ticker = c.ticker
+                     and l.fecha > now() - interval '7 days') < %s
             order by c.score desc, c.id
             """,
-            (corte, VERSION_PROTOCOLO),
+            (corte, VERSION_PROTOCOLO, MAX_FALLOS_DETECTIVE_7D),
         )
         filas = cur.fetchall()
     finally:
@@ -301,7 +361,8 @@ def auditorias_pendientes(conn, corte: int, limite: int) -> list:
 
     Solo candidatas por encima del corte, solo análisis del protocolo
     vigente (auditar una fila que la próxima pasada va a rehacer es tirar
-    la llamada), y solo si el Auditor no ha fallado ya
+    la llamada), solo si el 10-Q no ha cambiado desde que se escribió (el
+    Auditor lo saltaría: se re-analiza, no se audita), y solo si el Auditor no ha fallado ya
     MAX_FALLOS_AUDITORIA_7D veces con ese ticker en 7 días. Los errores de
     cuota (429) y de proveedor saturado (503) no cuentan para ese tope: no
     son culpa del ticker, y contarlos lo dejaría una semana sin reintentos
@@ -315,7 +376,7 @@ def auditorias_pendientes(conn, corte: int, limite: int) -> list:
             """
             with ultimos as (
                 select distinct on (empresa_id, modelo_llm)
-                       id, empresa_id, modelo_llm,
+                       id, empresa_id, modelo_llm, fecha_analisis,
                        coalesce((respuesta_llm->>'version_protocolo')::int, 1) as version
                 from auditorias
                 where veredicto is not null
@@ -336,12 +397,16 @@ def auditorias_pendientes(conn, corte: int, limite: int) -> list:
             from candidatas c
             join ultimos u on u.empresa_id = c.id
             where u.version >= %s
+              and coalesce((select mt.texto_mda_fecha from metricas_trimestrales mt
+                            where mt.empresa_id = u.empresa_id and mt.texto_mda is not null
+                            order by mt.fecha_fin desc limit 1) <= u.fecha_analisis, true)
               and not exists (
-                      select 1 from auditorias au
-                      where au.modelo_llm = case u.modelo_llm
-                                              when 'claude' then 'gemini'
-                                              else 'claude' end
-                        and au.respuesta_llm->>'detective_auditoria_id' = u.id::text
+                      select 1 from verificaciones v
+                      where v.detective_auditoria_id = u.id
+                        and v.modelo_auditor = case u.modelo_llm
+                                                 when 'claude' then 'gemini'
+                                                 else 'claude' end
+                        and v.version_auditor = %s
                   )
               and (select count(*) from llm_calls l
                    where l.origen = 'auditor' and not l.exito
@@ -350,7 +415,7 @@ def auditorias_pendientes(conn, corte: int, limite: int) -> list:
                      and l.fecha > now() - interval '7 days') < %s
             order by c.score desc, c.id, u.modelo_llm
             """,
-            (corte, VERSION_PROTOCOLO, MAX_FALLOS_AUDITORIA_7D),
+            (corte, VERSION_PROTOCOLO, VERSION_AUDITOR, MAX_FALLOS_AUDITORIA_7D),
         )
         filas = cur.fetchall()
     finally:
@@ -389,8 +454,13 @@ def fase_auditorias(config: dict) -> dict:
     seguidas, paro la fase: lo normal es cuota agotada o proveedor caído,
     y seguir solo repetiría el mismo error.
     """
+    if not config.get("auditor_activo"):
+        log.info("Fase de auditorías: el Auditor está apagado (configuracion.auditor_activo) — nada que hacer")
+        return {"auditadas": 0, "fallos": 0}
+
     conn = conectar_db()
     try:
+        asegurar_esquema_verificaciones(conn)
         pendientes = auditorias_pendientes(conn, config["corte"], config["max_analisis"])
         pendientes, aplazadas = recortar_por_cuota_gemini(
             conn, pendientes, config.get("gemini_limite", 0),
@@ -446,7 +516,7 @@ def fase_agentes(config: dict) -> dict:
         )
         pendientes, aplazadas = recortar_por_cuota_gemini(
             conn, pendientes, config.get("gemini_limite", 0),
-            lambda p: cuota_gemini.llamadas_gemini_de_una_empresa(p[3]),
+            lambda p: cuota_gemini.llamadas_gemini_de_una_empresa(p[3], config.get("auditor_activo", True)),
         )
     finally:
         conn.close()
@@ -570,7 +640,34 @@ def fase_seguimiento() -> dict:
     return actualizar()
 
 
-def fase_alertas() -> list:
+def fase_contexto_sector() -> dict:
+    """Actualizo el contexto de sector que se enseña en el dashboard (precios de los
+    ETFs de sector y titulares del tema, ver contexto_sector.py). Es información para
+    quien mira, no entra en el score ni lo leen los agentes. No es crítica: si
+    Yahoo o GDELT fallan, queda en el log y la pasada sigue."""
+    from contexto_sector import fase_sectores
+    return fase_sectores()
+
+
+def fase_backup() -> bool:
+    """Copia de seguridad de la base antes de tocar nada (ver backup_db.py). Si falla,
+    la pasada sigue, pero queda anotado para que el aviso de alertas lo cuente."""
+    from backup_db import fase_backup as copiar
+    ok = copiar()
+    if not ok:
+        PASOS_FALLIDOS.append("Copia de seguridad")
+    return ok
+
+
+def fase_cambios() -> dict:
+    """Guarda la foto de las candidatas de esta pasada (cambios.py), para poder
+    enseñar después quién entró, quién salió y a quién le cambió el score. Es
+    información para el dashboard: no es crítica."""
+    from cambios import fase_cambios as guardar
+    return guardar()
+
+
+def fase_alertas(pasos_fallidos: list = None) -> list:
     """Revisión final de la pasada: errores por modelo, cuota de Gemini, gasto
     y calidad de citas (ver alertas.py). Va al final, cuando ya hay datos de
     esta pasada, y nunca la rompe: si falla, se queda en el log."""
@@ -578,7 +675,7 @@ def fase_alertas() -> list:
         from alertas import revisar_y_avisar
         conn = conectar_db()
         try:
-            return revisar_y_avisar(conn)
+            return revisar_y_avisar(conn, pasos_fallidos=pasos_fallidos)
         finally:
             conn.close()
     except Exception as e:
@@ -589,10 +686,13 @@ def fase_alertas() -> list:
 def una_pasada(args) -> None:
     inicio = datetime.now()
     anio = inicio.year
+    PASOS_FALLIDOS.clear()
+    fase_backup()
 
     conn = conectar_db()
     try:
         config = leer_configuracion_orquestador(conn)
+        asegurar_columnas_mda(conn)
     finally:
         conn.close()
 
@@ -605,9 +705,13 @@ def una_pasada(args) -> None:
             ("Form 4 (trimestre en curso)", ["loader_backfill.py", "--desde", str(anio), "--hasta", str(anio)], False),
         ]
         if args.completo:
+            # Antes de trimestres y precios: lo que se rescate aquí entra ya en esta pasada.
+            pasos.append(("Bajas y tickers", ["revisar_empresas.py"], False))
             pasos.append(("XBRL (todas las activas)", ["enriquecedor_xbrl.py"], False))
             pasos.append(("Mercado (sin límite)", ["mercado_yfinance.py"], False))
         else:
+            # Sin el trimestre nuevo en la base, el 10-Q que lo describe no se puede guardar.
+            pasos.append(("XBRL (candidatas)", ["enriquecedor_xbrl.py", "--candidatas"], False))
             pasos.append(("Mercado (lote)", ["mercado_yfinance.py", "--limite", str(LIMITE_MERCADO_PASADA_NORMAL)], False))
         pasos += [
             ("Capa 1 (filtros)", ["filtro_capa1.py"], True),
@@ -619,13 +723,19 @@ def una_pasada(args) -> None:
 
         for nombre, argumentos, critico in pasos:
             if not ejecutar_paso(nombre, argumentos, critico):
+                # Antes el aborto solo quedaba en el log: con --daemon nadie lo veía y
+                # el sistema parecía vivo sin haber analizado nada.
+                enviar_telegram(f"⚠️ SmallCap Hunter: la pasada se abortó en «{nombre}» (paso crítico). "
+                                f"Mira el log del orquestador.")
                 return
+        fase_cambios()
 
     fase_tesis_v2()  # la instantánea va antes de los agentes: refleja el scoring de esta pasada
     resultado = fase_agentes(config)
     auditorias = fase_auditorias(config)
     fase_seguimiento()
-    fase_alertas()
+    fase_contexto_sector()
+    fase_alertas(list(PASOS_FALLIDOS))
 
     minutos = (datetime.now() - inicio).total_seconds() / 60
     resumen = (
@@ -658,7 +768,17 @@ def main():
         return
 
     while True:
-        una_pasada(args)
+        # Una excepción inesperada en una pasada no puede matar el servicio: se
+        # registra, se avisa y se espera a la siguiente. Ctrl+C sí lo para.
+        try:
+            una_pasada(args)
+        except KeyboardInterrupt:
+            log.info("Parado por el usuario")
+            return
+        except Exception as e:
+            log.exception("La pasada falló por una excepción inesperada")
+            enviar_telegram(f"⚠️ SmallCap Hunter: la pasada falló con una excepción ({type(e).__name__}). "
+                            f"El servicio sigue y lo reintentará en la próxima.")
 
         conn = conectar_db()
         try:
