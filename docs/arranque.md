@@ -57,6 +57,7 @@ SEC_CONTACT_EMAIL=tu_email_real@dominio.com   # la SEC lo exige en el User-Agent
 python loader_backfill.py --desde 2015 --hasta 2026   # Form 4 histórico
 python enriquecedor_xbrl.py                           # métricas trimestrales XBRL
 python mercado_yfinance.py                            # market cap, rango 52 semanas, bolsa
+python revisar_empresas.py                            # tickers que cambian y bajas por error
 ```
 
 ### Pipeline de análisis
@@ -86,7 +87,7 @@ Encadena todo lo anterior y analiza **solo** las empresas con datos nuevos desde
 ```bash
 python orquestador.py                  # una pasada completa
 python orquestador.py --solo-agentes   # salta la ingesta, solo la fase de modelos
-python orquestador.py --completo       # incluye XBRL completo y mercado sin límite (lento)
+python orquestador.py --completo       # añade XBRL completo, mercado sin límite y revisión de bajas y tickers (lento)
 python orquestador.py --daemon         # una pasada cada 48 h
 ```
 
@@ -134,6 +135,7 @@ Hay una vista opcional, de uso personal y **apagada por defecto**, que no se mue
 ├── loader_backfill.py             # Form 4 (ZIPs trimestrales de la SEC)
 ├── enriquecedor_xbrl.py           # métricas trimestrales (companyfacts + SIC)
 ├── mercado_yfinance.py            # market cap, precio, rango 52 semanas, bolsa
+├── revisar_empresas.py            # tickers que cambian y empresas dadas de baja por error
 ├── ingesta_10q.py                 # MD&A del 10-Q
 ├── ingesta_8k.py                  # eventos materiales 8-K
 ├── ingesta_13dg.py                # participaciones de más del 5 % y shelf
@@ -172,5 +174,5 @@ Hay una vista opcional, de uso personal y **apagada por defecto**, que no se mue
 ├── validadas_historicas.csv  resultados_*.csv
 │
 ├── docs/                          # architecture.svg, demo.gif, capturas/, hallazgos.md, registro-experimentos.md...
-└── tests/                         # 394 tests offline (ver abajo)
+└── tests/                         # 409 tests offline (ver abajo)
 ```

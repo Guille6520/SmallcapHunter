@@ -522,6 +522,27 @@ De los trimestres nuevos, **9.679 eran huecos en medio de la serie, en 3.131 emp
 
 ---
 
+## Empresas que el sistema había dejado de mirar (24 dic)
+
+**Qué probé.** Al recuperar los trimestres vi 54 empresas dadas de baja que tenían datos de 2026. Contrasté toda la tabla con la lista de la SEC de quién cotiza hoy.
+
+**Qué esperaba.** Unos pocos casos sueltos.
+
+**Qué pasó.** Había dos fallos, y los dos dejaban empresas fuera sin avisar:
+
+- **Bajas por error.** En julio, el sistema archivó empresas porque creía que su último trimestre era de hace años, y ninguna pasada volvía a mirar una empresa archivada. **470 cotizaban en bolsa y tenían cuentas recientes.**
+- **Tickers antiguos.** El cargador guarda el ticker la primera vez que ve la empresa y no lo actualiza. Cuando la empresa cambia de nombre, Yahoo no da precio, y sin precio el filtro no la evalúa. Les pasaba a **262 empresas activas** y a 69 de las recuperadas. aTyr, por ejemplo, seguía como `LIFE`, que hoy es el ticker de otra empresa.
+
+**Qué decidí.** Reactivarlas, poner al día los tickers y añadir `revisar_empresas.py` a la pasada completa, para que las dos cosas se comprueben siempre.
+
+**Resultado.** Las candidatas pasan de 18 a **24**. Entran NRGV y PAL, que estaban de baja, y TLSI, NXH, KWY y SVC, que tenían el ticker antiguo. Casi todas las demás son demasiado grandes, demasiado pequeñas o no tienen bastantes compras de directivos.
+
+**Virtud.** El contraste es con una fuente externa, no con mi propia base, que era justo lo que estaba mal.
+
+**Coste.** Durante meses, las listas de candidatas salieron de un universo incompleto. La revisión tarda unos 20 minutos, y por eso va en la pasada completa y no en la normal: entre dos pasadas completas, un ticker que cambie seguirá sin precio. El nombre de la empresa tampoco se actualiza todavía.
+
+---
+
 ## Lo que todavía no sé
 
 Cada pregunta tiene una forma de medirla.

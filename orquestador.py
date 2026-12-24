@@ -682,6 +682,8 @@ def una_pasada(args) -> None:
             ("Form 4 (trimestre en curso)", ["loader_backfill.py", "--desde", str(anio), "--hasta", str(anio)], False),
         ]
         if args.completo:
+            # Antes de trimestres y precios: lo que se rescate aquí entra ya en esta pasada.
+            pasos.append(("Bajas y tickers", ["revisar_empresas.py"], False))
             pasos.append(("XBRL (todas las activas)", ["enriquecedor_xbrl.py"], False))
             pasos.append(("Mercado (sin límite)", ["mercado_yfinance.py"], False))
         else:
