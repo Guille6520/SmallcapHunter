@@ -296,7 +296,7 @@ Mi primera reacción tuvo un tropiezo, y lo cuento. Recordaba haber decidido tol
 
 ## Backtest de las ideas de la literatura (16 nov)
 
-> **Aviso (23 dic).** Los ingresos y las acciones en circulación de esta prueba salieron de la base cuando [le faltaban trimestres](#trimestres-que-se-borraban-entre-sí-23-dic). Afecta a qué eventos entran por capitalización, a la dilución y a la aceleración de ingresos. No la he repetido con los datos completos.
+> **Repetido (23 dic).** Los ingresos y las acciones en circulación de esta prueba salieron de la base cuando [le faltaban trimestres](#trimestres-que-se-borraban-entre-sí-23-dic). La he repetido con el mismo script, las mismas reglas y los mismos precios. Abajo están las cifras de noviembre, y [al final de la entrada](#el-backtest-con-los-datos-completos-23-dic), las nuevas. Los veredictos no cambian.
 
 **Qué probé.** Contrastar con datos históricos cinco ideas sacadas de la literatura sobre compras de insiders, con las reglas de decisión escritas **antes** de ver ningún resultado: (H1) menos volatilidad previa rinde mejor; (H2) estar cerca de mínimos de 52 semanas, que es lo que premia el score, no rinde mejor que estar cerca de máximos; (H3) los compradores «oportunistas» rinden más que los rutinarios; (H4) la dilución reciente empeora el resultado; (H5) el exceso no sobrevive a costes razonables. Universo: 9.910 clusters de compras (3 o más insiders en 60 días, desde 2018) en 3.703 empresas; el análisis principal usa los 1.077 con capitalización de la época entre 50 y 2.000 M y precio disponible. Medida: exceso frente al IWM a 6, 12 y 24 meses, entrando 3 días hábiles después de la operación, con medianas, bootstrap agrupado por mes de entrada y un control con fechas al azar de las mismas acciones.
 
@@ -316,6 +316,24 @@ Mi primera reacción tuvo un tropiezo, y lo cuento. Recordaba haber decidido tol
 **Virtud.** Las reglas estaban fijadas antes y se aplicaron tal cual: H1 se queda en «sugerente» aunque el p ingenuo lo pasaba. Revisé el código buscando datos del futuro y no encontré ninguno, y recalculé desde el CSV la mediana y la ρ de volatilidad: coinciden con el informe.
 
 **Coste.** Es un techo, no un resultado. Al 33 % de los eventos le falta precio en Yahoo (en 2018-2021 solo se conserva entre el 33 y el 43 %), casi seguro por empresas deslistadas o quebradas, y eso sesga hacia arriba. La entrada cuenta desde la fecha de la operación y no de la presentación del Form 4, porque la base no guarda esa fecha. «Rutinario» sigue una versión cercana a la del artículo original, y la capitalización de la época solo se reconstruyó en el 26 % de los clusters. El análisis se corrió una vez sobre una caché parcial para probar el código y se vieron cifras provisionales antes de fijar el script final; no se cambiaron hipótesis ni umbrales después. Los scripts y los datos no están en este repositorio.
+
+### El backtest con los datos completos (23 dic)
+
+Al recuperar trimestres se puede calcular la capitalización de más casos, y la muestra principal pasa de 1.077 a 1.353.
+
+| | Noviembre | Con los datos completos |
+|---|---|---|
+| Exceso mediano a 12 meses (con fechas al azar) | -11,2 % (-10,6 %) | -9,0 % (-10,6 %) |
+| Exceso mediano a 24 meses (con fechas al azar) | -15,8 % (-19,0 %) | -17,1 % (-19,9 %) |
+| H1, volatilidad: ρ a 12 y 24 meses | -0,107 y -0,099 | -0,105 y -0,125 |
+| H2, tesis V1 menos V2 a 12 meses | +9,4 puntos (p 0,41) | +10,3 puntos (p 0,23) |
+| H2, tesis V1 menos V2 a 24 meses | +22,3 puntos (p 0,55) | **-13,7 puntos** (p 0,54) |
+| H4, diluidas frente a no diluidas a 12 meses | +6,4 % y -12,4 % | -2,1 % y -11,7 % (p 0,07) |
+| Aceleración de ingresos: ρ a 12 meses | +0,108 (p < 0,001) | +0,107 (p 0,003) |
+
+El cluster sigue sin ventaja frente a fechas al azar (p 0,27 y 0,18). Lo más útil es la fila de los 24 meses: la diferencia entre las dos tesis **cambió de signo** solo por completar los datos. Con 112 y 41 casos, esa comparación no sostiene ninguna conclusión, ni la de noviembre ni esta.
+
+Queda un sesgo nuevo: solo recargué las empresas activas, así que las que dejaron de presentar cuentas siguen con huecos.
 
 ---
 
@@ -500,7 +518,7 @@ De los trimestres nuevos, **9.679 eran huecos en medio de la serie, en 3.131 emp
 
 **Virtud.** La comparación con la copia anterior, trimestre a trimestre, es lo que permite afirmar que no se perdió nada.
 
-**Coste.** Más de la mitad de la lista de candidatas era consecuencia de datos que faltaban. Las listas anteriores salieron de esas series. El [backtest del 16 de noviembre](#backtest-de-las-ideas-de-la-literatura-16-nov) también: leyó de esta base los ingresos y las acciones con las que estimé la capitalización. No he medido cuánto cambiaría. Y 623 empresas tienen todavía algún trimestre con el nombre repetido, porque la propia SEC da mal el año o porque el dato sale de un informe anual. El score no usa ese nombre, y las gráficas del dashboard colocan ahora cada trimestre por su fecha de cierre, porque con el nombre dos trimestres se sumaban en una barra.
+**Coste.** Más de la mitad de la lista de candidatas era consecuencia de datos que faltaban. Las listas anteriores salieron de esas series. El [backtest del 16 de noviembre](#backtest-de-las-ideas-de-la-literatura-16-nov) también: leyó de esta base los ingresos y las acciones con las que estimé la capitalización. Lo he [repetido con los datos completos](#el-backtest-con-los-datos-completos-23-dic): los veredictos no cambian, pero una de las comparaciones cambia de signo. Y 623 empresas tienen todavía algún trimestre con el nombre repetido, porque la propia SEC da mal el año o porque el dato sale de un informe anual. El score no usa ese nombre, y las gráficas del dashboard colocan ahora cada trimestre por su fecha de cierre, porque con el nombre dos trimestres se sumaban en una barra.
 
 ---
 

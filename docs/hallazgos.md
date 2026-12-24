@@ -22,7 +22,7 @@ Coinciden en 18 de 36 empresas, y al repetir un análisis el veredicto cambia en
 
 ## 5. La señal de partida no bate al mercado
 
-La idea inicial era que varias compras de directivos a la vez anticipan una subida. En 1.077 casos desde 2018, el exceso mediano frente al índice fue del **-11 %** a 12 meses, igual que eligiendo fechas al azar. Fijé las reglas antes de mirar los datos, así que no hay forma de salvarlo a posteriori. El proyecto vale como sistema para leer y comprobar informes, no como selector de acciones. [Detalle](registro-experimentos.md#backtest-de-las-ideas-de-la-literatura-16-nov)
+La idea inicial era que varias compras de directivos a la vez anticipan una subida. En 1.353 casos desde 2018, el exceso mediano frente al índice fue del **-9 %** a 12 meses, igual que eligiendo fechas al azar. Fijé las reglas antes de mirar los datos, así que no hay forma de salvarlo a posteriori. El proyecto vale como sistema para leer y comprobar informes, no como selector de acciones. [Detalle](registro-experimentos.md#backtest-de-las-ideas-de-la-literatura-16-nov)
 
 ---
 
