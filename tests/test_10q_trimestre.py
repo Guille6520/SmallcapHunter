@@ -173,6 +173,16 @@ def test_un_10q_nuevo_dispara_el_analisis():
     assert "mt.texto_mda_fecha" in sql and "limit 1) > d.ultima" in sql
 
 
+def test_una_empresa_sin_texto_no_ocupa_sitio_en_la_pasada(caplog):
+    """VIRC no tenía 10-Q cargado: reservaba cuota de Gemini y aplazaba a las demás."""
+    bd = _BD(filas=[(1, "VIRC", 28, "claude", False), (1, "VIRC", 28, "gemini", False),
+                    (2, "PAL", 25, "claude", True), (2, "PAL", 25, "gemini", True)])
+    with caplog.at_level("WARNING"):
+        pendientes = orquestador.empresas_que_necesitan_analisis(bd, corte=25, limite=1)
+    assert pendientes == [(2, "PAL", 25, ["claude", "gemini"])]
+    assert caplog.text.count("VIRC") == 1
+
+
 def test_la_pasada_normal_carga_los_trimestres_antes_que_los_10q(monkeypatch):
     pasos = []
     monkeypatch.setattr(orquestador, "conectar_db", lambda: _BD())

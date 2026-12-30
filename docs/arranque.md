@@ -174,5 +174,5 @@ Hay una vista opcional, de uso personal y **apagada por defecto**, que no se mue
 ├── validadas_historicas.csv  resultados_*.csv
 │
 ├── docs/                          # architecture.svg, demo.gif, capturas/, hallazgos.md, registro-experimentos.md...
-└── tests/                         # 410 tests offline (ver abajo)
+└── tests/                         # 411 tests offline (ver abajo)
 ```
