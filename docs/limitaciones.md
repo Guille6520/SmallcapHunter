@@ -42,11 +42,11 @@ Cómo leerlo sin venderlo mejor de lo que es: la caída de `ALUCINACION` no es s
 
 **5. Otras limitaciones.**
 
-- Unas 55 empresas analizadas son una muestra pequeña para sacar conclusiones.
+- 78 empresas analizadas son una muestra pequeña para sacar conclusiones.
 - La cuota gratuita de Gemini (20 llamadas al día) limita a unas 6–10 empresas al día con el Auditor encendido.
 - El veredicto no es estable: al re-analizar la misma empresa con el mismo modelo, el veredicto cambió en 27 de 49 re-análisis (el 55 %). Parte puede deberse a datos nuevos o al cambio de protocolo, no solo a ruido del modelo, y no he separado las dos causas.
 - Los dos Detectives ven el mismo texto: «ciegos» quiere decir que no ven el análisis del otro, no que sean independientes entre sí.
-- El RAG está poco poblado: solo 172 de 67.495 trimestres y 494 de 723 eventos 8-K tienen embedding, y el Auditor no ve el contexto RAG. Sin embeddings el Detective funciona igual, sin ese bloque. Además, la similitud del vecino más cercano es alta para casi todo (mediana 0,87, entre 0,81 y 0,93, medida el 7-nov) y no hay umbral mínimo: siempre se pegan 3 casos. Hoy aporta poco.
+- El RAG está poco poblado: tienen embedding los 351 trimestres con texto (de 102.527 en la base) y 494 de 842 eventos 8-K, y el Auditor no ve el contexto RAG. Sin embeddings el Detective funciona igual, sin ese bloque. Además, la similitud del vecino más cercano es alta para casi todo (mediana 0,87, entre 0,81 y 0,93, medida el 7-nov) y no hay umbral mínimo: siempre se pegan 3 casos. Hoy aporta poco.
 - Los veredictos casi no discriminan: en los 62 análisis del protocolo 2 no hay ningún `NADA_INTERESANTE` (42 `INTERESANTE` y 20 `MUY_INTERESANTE`, con la misma distribución en Claude y en Gemini). Sospecho anclaje por el score que ven en el prompt y por el corte de 25, pero no lo he medido.
 - El Detective solo ve los primeros 12.000 caracteres del MD&A de cada 10-Q (el texto medio tiene unos 50.000; 317 de 319 lo superan), mientras que el verificador comprueba las citas contra el texto completo: puede dar por buena una cita de un trozo que el modelo no vio.
 - La API no tiene autenticación ni límite de uso, y `POST .../analizar` gasta las claves de los modelos: está pensada para local.
