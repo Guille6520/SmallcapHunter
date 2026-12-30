@@ -133,7 +133,7 @@ Hay una vista opcional, de uso personal y **apagada por defecto**, que no se mue
 │
 │   # Ingesta
 ├── loader_backfill.py             # Form 4 (ZIPs trimestrales de la SEC)
-├── enriquecedor_xbrl.py           # métricas trimestrales (companyfacts + SIC)
+├── enriquecedor_xbrl.py           # métricas trimestrales (companyfacts + SIC; si falta el último 10-Q, lo lee del informe)
 ├── mercado_yfinance.py            # market cap, precio, rango 52 semanas, bolsa
 ├── revisar_empresas.py            # tickers y nombres que cambian, y empresas dadas de baja por error
 ├── ingesta_10q.py                 # MD&A del 10-Q
@@ -174,5 +174,5 @@ Hay una vista opcional, de uso personal y **apagada por defecto**, que no se mue
 ├── validadas_historicas.csv  resultados_*.csv
 │
 ├── docs/                          # architecture.svg, demo.gif, capturas/, hallazgos.md, registro-experimentos.md...
-└── tests/                         # 411 tests offline (ver abajo)
+└── tests/                         # 417 tests offline (ver abajo)
 ```

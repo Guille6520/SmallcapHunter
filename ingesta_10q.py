@@ -343,13 +343,14 @@ def cargar_trimestre_que_falta(conn, empresa_id: int, cik: str, fecha_cierre: st
     """
     El orquestador carga los trimestres antes de los filtros, pero una empresa
     puede entrar como candidata DESPUÉS, en esa misma pasada (IBIO, 22-dic), y
-    llegar aquí sin el suyo. Lo cargo y vuelvo a buscar. Si aun así no está
-    (la SEC tarda en publicar el XBRL), devuelvo None y no se guarda nada.
+    llegar aquí sin el suyo. Lo cargo (del propio informe, si la SEC aún no lo
+    ha añadido a companyfacts) y vuelvo a buscar. Si aun así no está, devuelvo
+    None y no se guarda nada.
     """
     # Aquí dentro: enriquecedor_xbrl importa de este módulo.
     from enriquecedor_xbrl import enriquecer_empresa
     try:
-        enriquecer_empresa(conn, empresa_id, cik, TRIMESTRES_A_CARGAR)
+        enriquecer_empresa(conn, empresa_id, cik, TRIMESTRES_A_CARGAR, leer_informe=True)
     except Exception as e:
         conn.rollback()
         log.warning(f"No pude cargar los trimestres de CIK {cik}: {e}")

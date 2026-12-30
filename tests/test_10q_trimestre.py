@@ -80,7 +80,7 @@ def test_sin_fecha_de_cierre_no_se_adivina():
     assert ingesta_10q.encontrar_trimestre_correspondiente(_BD({SEPTIEMBRE: 2}), 7, "") is None
 
 
-def _correr_ingesta(monkeypatch, bd, enriquecer=lambda *a: "ok:0"):
+def _correr_ingesta(monkeypatch, bd, enriquecer=lambda *a, **k: "ok:0"):
     guardados, descargas = [], []
     monkeypatch.setattr(enriquecedor_xbrl, "enriquecer_empresa", enriquecer)
     monkeypatch.setattr(ingesta_10q, "conectar_db", lambda: bd)
@@ -112,12 +112,18 @@ def test_la_ingesta_guarda_en_septiembre_con_el_numero_de_informe(monkeypatch):
 
 def test_si_falta_el_trimestre_lo_carga_y_entonces_guarda(monkeypatch):
     bd = _BD({JUNIO: 1})
-    guardados, _ = _correr_ingesta(monkeypatch, bd, lambda c, e, cik, n: bd.trimestres.update({SEPTIEMBRE: 2}))
+
+    def carga(conn, empresa_id, cik, ventana, leer_informe=False):
+        # Solo aparece leyendo el informe: es el caso de VIRC.
+        if leer_informe:
+            bd.trimestres[SEPTIEMBRE] = 2
+
+    guardados, _ = _correr_ingesta(monkeypatch, bd, carga)
     assert guardados == [(2, "texto de septiembre", "acc-sep")]
 
 
 def test_si_cargarlo_falla_no_se_guarda_ni_se_rompe_la_ingesta(monkeypatch):
-    def falla(*a):
+    def falla(*a, **k):
         raise RuntimeError("la SEC no responde")
 
     guardados, _ = _correr_ingesta(monkeypatch, _BD({JUNIO: 1}), falla)
@@ -352,7 +358,7 @@ def test_el_codigo_de_salida_dice_si_la_carga_fallo(monkeypatch, fallan, cae_la_
     bd.close = lambda: None
     vistas = []
 
-    def enriquecer(conn, empresa_id, cik, ventana):
+    def enriquecer(conn, empresa_id, cik, ventana, leer_informe=False):
         vistas.append(empresa_id)
         if empresa_id < fallan:
             bd.closed = int(cae_la_base)

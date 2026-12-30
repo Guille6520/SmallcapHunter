@@ -543,6 +543,22 @@ De los trimestres nuevos, **9.679 eran huecos en medio de la serie, en 3.131 emp
 
 ---
 
+## Un informe presentado que la SEC tarda en resumir (30 dic)
+
+**Qué probé.** Saco las cifras de cada trimestre de `companyfacts`, el fichero de la SEC que junta los informes de una empresa. VIRC presentó su 10-Q de octubre el 7 de diciembre y el 30 seguía sin aparecer ahí. Sin trimestre no hay dónde guardar el texto, y sin texto no hay análisis. Probé a leer las cifras del XML del propio informe.
+
+**Qué esperaba.** Que las cifras coincidieran con las del fichero, con alguna diferencia por etiquetas o por periodos acumulados.
+
+**Qué pasó.** En 30 empresas puntuadas, elegidas al azar, quité de `companyfacts` el último 10-Q y lo reconstruí desde el informe. **Los trimestres salieron idénticos en las 30.**
+
+**Qué decidí.** En las candidatas, si falta el último 10-Q, el cargador lo completa con el propio informe. Cuando la SEC lo añade, sus datos sustituyen a los míos en la misma fila. Si el informe no se puede leer, avisa y sigue con lo que había.
+
+**Resultado.** VIRC ya tiene su trimestre y su texto, pero su score baja de 28 a 22 y deja de ser candidata: con octubre dentro, las ventas ya no aceleran. A GSHD le pasa lo mismo con el informe de septiembre (de 25 a 21), que sí estaba en `companyfacts` y solo faltaba cargar. Las candidatas pasan de 24 a **22**.
+
+**Coste.** Una o dos peticiones más a la SEC por candidata atrasada. En la pasada completa no lo hago con las demás activas. Y queda una duda: el score compara cada trimestre con el anterior, así que en un negocio estacional como el de VIRC (muebles escolares, que se venden en verano) puede confundir la temporada con un cambio de ritmo.
+
+---
+
 ## Lo que todavía no sé
 
 Cada pregunta tiene una forma de medirla.
