@@ -64,6 +64,13 @@ def test_al_cambiar_el_ticker_se_pide_precio_nuevo():
     assert params == ("ATYR", 7) and "ultimo_update = null" in sql
 
 
+def test_solo_cambia_los_nombres_que_son_otros():
+    bd = _BD([(1, "0000000001", "MedTech Acquisition Corp"), (2, "0000000002", "EOS ENERGY INC"), (3, "0000000003", "Otra")])
+    filas = [[1, "TriSalus Life Sciences, Inc.", "TLSI", "Nasdaq"], [2, "Eos Energy, Inc.", "EOSE", "Nasdaq"]]
+    assert R.actualizar_nombres(bd, R.nombres_lista(filas)) == 1
+    assert bd.updates[0][1] == ("TriSalus Life Sciences, Inc.", 1)
+
+
 def _con_trimestres(monkeypatch, recientes):
     guardadas = []
     monkeypatch.setattr(R, "descargar_companyfacts", lambda cik: {"cik": cik})

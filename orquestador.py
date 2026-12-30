@@ -280,6 +280,10 @@ def empresas_que_necesitan_analisis(conn, corte: int, limite: int) -> list:
     las filas sin marca cuentan como versión 1. Las filas viejas no se
     borran -- el análisis nuevo se guarda al lado y pasa a ser el último.
 
+    Las que no tienen texto de ningún 10-Q se quedan fuera: el Detective no
+    puede leerlas, y si entraran ocuparían sitio en la pasada y reservarían
+    cuota de Gemini que les falta a las demás (pasó con VIRC el 24-dic).
+
     Devuelvo [(empresa_id, ticker, score, [modelos_pendientes]), ...].
     """
     cur = conn.cursor()
@@ -305,7 +309,9 @@ def empresas_que_necesitan_analisis(conn, corte: int, limite: int) -> list:
                  and a.score_total >= %s
                 group by e.id, e.ticker
             )
-            select c.id, c.ticker, c.score, m.modelo
+            select c.id, c.ticker, c.score, m.modelo,
+                   exists (select 1 from metricas_trimestrales mt
+                           where mt.empresa_id = c.id and mt.texto_mda is not null) as tiene_texto
             from candidatas c
             cross join (values ('claude'), ('gemini')) as m(modelo)
             left join detectives d
@@ -340,13 +346,20 @@ def empresas_que_necesitan_analisis(conn, corte: int, limite: int) -> list:
     # límite sobre EMPRESAS (no sobre filas modelo).
     resultado = []
     indice = {}
-    for empresa_id, ticker, score, modelo in filas:
+    sin_texto = []
+    for empresa_id, ticker, score, modelo, tiene_texto in filas:
+        if not tiene_texto:
+            if ticker not in sin_texto:
+                sin_texto.append(ticker)
+            continue
         if empresa_id not in indice:
             if len(resultado) >= limite:
                 continue
             indice[empresa_id] = len(resultado)
             resultado.append((empresa_id, ticker, score, []))
         resultado[indice[empresa_id]][3].append(modelo)
+    if sin_texto:
+        log.warning("Sin texto de ningún 10-Q, no las puedo analizar todavía: " + ", ".join(sin_texto))
     return resultado
 
 

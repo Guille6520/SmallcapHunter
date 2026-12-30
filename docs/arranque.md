@@ -57,7 +57,7 @@ SEC_CONTACT_EMAIL=tu_email_real@dominio.com   # la SEC lo exige en el User-Agent
 python loader_backfill.py --desde 2015 --hasta 2026   # Form 4 histórico
 python enriquecedor_xbrl.py                           # métricas trimestrales XBRL
 python mercado_yfinance.py                            # market cap, rango 52 semanas, bolsa
-python revisar_empresas.py                            # tickers que cambian y bajas por error
+python revisar_empresas.py                            # tickers y nombres que cambian, y bajas por error
 ```
 
 ### Pipeline de análisis
@@ -133,9 +133,9 @@ Hay una vista opcional, de uso personal y **apagada por defecto**, que no se mue
 │
 │   # Ingesta
 ├── loader_backfill.py             # Form 4 (ZIPs trimestrales de la SEC)
-├── enriquecedor_xbrl.py           # métricas trimestrales (companyfacts + SIC)
+├── enriquecedor_xbrl.py           # métricas trimestrales (companyfacts + SIC; si falta el último 10-Q, lo lee del informe)
 ├── mercado_yfinance.py            # market cap, precio, rango 52 semanas, bolsa
-├── revisar_empresas.py            # tickers que cambian y empresas dadas de baja por error
+├── revisar_empresas.py            # tickers y nombres que cambian, y empresas dadas de baja por error
 ├── ingesta_10q.py                 # MD&A del 10-Q
 ├── ingesta_8k.py                  # eventos materiales 8-K
 ├── ingesta_13dg.py                # participaciones de más del 5 % y shelf
@@ -174,5 +174,5 @@ Hay una vista opcional, de uso personal y **apagada por defecto**, que no se mue
 ├── validadas_historicas.csv  resultados_*.csv
 │
 ├── docs/                          # architecture.svg, demo.gif, capturas/, hallazgos.md, registro-experimentos.md...
-└── tests/                         # 409 tests offline (ver abajo)
+└── tests/                         # 417 tests offline (ver abajo)
 ```

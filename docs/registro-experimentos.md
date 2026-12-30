@@ -533,13 +533,29 @@ De los trimestres nuevos, **9.679 eran huecos en medio de la serie, en 3.131 emp
 - **Bajas por error.** En julio, el sistema archivó empresas porque creía que su último trimestre era de hace años, y ninguna pasada volvía a mirar una empresa archivada. **470 cotizaban en bolsa y tenían cuentas recientes.**
 - **Tickers antiguos.** El cargador guarda el ticker la primera vez que ve la empresa y no lo actualiza. Cuando la empresa cambia de nombre, Yahoo no da precio, y sin precio el filtro no la evalúa. Les pasaba a **262 empresas activas** y a 69 de las recuperadas. aTyr, por ejemplo, seguía como `LIFE`, que hoy es el ticker de otra empresa.
 
-**Qué decidí.** Reactivarlas, poner al día los tickers y añadir `revisar_empresas.py` a la pasada completa, para que las dos cosas se comprueben siempre.
+**Qué decidí.** Reactivarlas, poner al día los tickers y añadir `revisar_empresas.py` a la pasada completa, para que las dos cosas se comprueben siempre. El mismo script pone al día el nombre, que los modelos leen al analizar: 365 empresas tenían otro. Los primeros análisis de TLSI y NXH, de esa misma mañana, se hicieron todavía con el nombre antiguo.
 
 **Resultado.** Las candidatas pasan de 18 a **24**. Entran NRGV y PAL, que estaban de baja, y TLSI, NXH, KWY y SVC, que tenían el ticker antiguo. Casi todas las demás son demasiado grandes, demasiado pequeñas o no tienen bastantes compras de directivos.
 
 **Virtud.** El contraste es con una fuente externa, no con mi propia base, que era justo lo que estaba mal.
 
-**Coste.** Durante meses, las listas de candidatas salieron de un universo incompleto. La revisión tarda unos 20 minutos, y por eso va en la pasada completa y no en la normal: entre dos pasadas completas, un ticker que cambie seguirá sin precio. El nombre de la empresa tampoco se actualiza todavía.
+**Coste.** Durante meses, las listas de candidatas salieron de un universo incompleto. La revisión tarda unos 20 minutos, y por eso va en la pasada completa y no en la normal: entre dos pasadas completas, un ticker que cambie seguirá sin precio.
+
+---
+
+## Un informe presentado que la SEC tarda en resumir (30 dic)
+
+**Qué probé.** Saco las cifras de cada trimestre de `companyfacts`, el fichero de la SEC que junta los informes de una empresa. VIRC presentó su 10-Q de octubre el 7 de diciembre y el 30 seguía sin aparecer ahí. Sin trimestre no hay dónde guardar el texto, y sin texto no hay análisis. Probé a leer las cifras del XML del propio informe.
+
+**Qué esperaba.** Que las cifras coincidieran con las del fichero, con alguna diferencia por etiquetas o por periodos acumulados.
+
+**Qué pasó.** En 30 empresas puntuadas, elegidas al azar, quité de `companyfacts` el último 10-Q y lo reconstruí desde el informe. **Los trimestres salieron idénticos en las 30.**
+
+**Qué decidí.** En las candidatas, si falta el último 10-Q, el cargador lo completa con el propio informe. Cuando la SEC lo añade, sus datos sustituyen a los míos en la misma fila. Si el informe no se puede leer, avisa y sigue con lo que había.
+
+**Resultado.** VIRC ya tiene su trimestre y su texto, pero su score baja de 28 a 22 y deja de ser candidata: con octubre dentro, las ventas ya no aceleran. A GSHD le pasa lo mismo con el informe de septiembre (de 25 a 21), que sí estaba en `companyfacts` y solo faltaba cargar. Las candidatas pasan de 24 a **22**.
+
+**Coste.** Una o dos peticiones más a la SEC por candidata atrasada. En la pasada completa no lo hago con las demás activas. Y queda una duda: el score compara cada trimestre con el anterior, así que en un negocio estacional como el de VIRC (muebles escolares, que se venden en verano) puede confundir la temporada con un cambio de ritmo.
 
 ---
 
@@ -555,7 +571,7 @@ Cada pregunta tiene una forma de medirla.
 6. **¿Bate la señal al mercado cuando se resuelve el sesgo de supervivencia?** Con datos que conserven las empresas deslistadas, un grupo de control (empresas parecidas sin cluster) y el análisis guardado en el repo con su script.
 7. **¿Hay diferencia entre la tesis V1 y la V2?** Hay que esperar: medianas de exceso a 12 y 24 meses frente al IWM, con intervalo por bootstrap. Con unas decenas de candidatas por brazo, solo se verían diferencias enormes.
 8. **¿Discrimina el veredicto de los agentes?** Hoy el único contraste (57 casos ciegos, `INTERESANTE` igual que `NADA_INTERESANTE`) es del Detective antiguo. Habría que repetirlo con el protocolo 2 y con muestra más grande.
-9. **¿Sirve el contexto RAG?** Solo 172 trimestres y 494 eventos tienen embedding. Habría que poblarlo y comparar análisis con y sin él.
+9. **¿Sirve el contexto RAG?** Tienen embedding 351 trimestres y 494 eventos 8-K. Habría que comparar análisis con y sin él.
 10. **¿Anclan el score los veredictos?** En los 62 análisis del protocolo 2 no hay ningún `NADA_INTERESANTE`, con distribución idéntica en los dos modelos (42 / 20). Habría que ocultar el score en el prompt de una muestra y ver si el veredicto cambia.
 11. **¿Importa que el Detective solo vea 12.000 caracteres del MD&A?** El texto medio tiene unos 50.000 y el verificador comprueba contra el texto completo. Habría que contar cuántas citas aceptadas caen fuera de la parte que el modelo vio, y probar con más contexto.
 12. **¿Es buen diseño el propio score?** Los pesos (cuatro sub-scores de 0 a 10), qué señales cuentan y cómo se mide la aceleración no están contrastados con la literatura. Habría que revisar qué dice sobre compras de insiders, aceleración de ingresos y posición en el rango de 52 semanas, y comparar variantes sobre los mismos datos.

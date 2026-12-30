@@ -5,7 +5,11 @@ Para cada empresa que ya tengo en la tabla empresas, llama a la API
 de companyfacts de la SEC y extrae los datos XBRL de los últimos N trimestres.
 
 La SEC tiene una API JSON gratuita que devuelve todos los datos históricos
-de una empresa en una sola llamada. No hace falta parsear XML.
+de una empresa en una sola llamada.
+
+A veces la SEC tarda semanas en añadir a ese JSON un 10-Q ya presentado. Para
+las candidatas, si falta el último, leo sus cifras del XML del propio informe
+(completar_con_ultimo_10q).
 
 URL del endpoint:
   https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json
@@ -32,6 +36,7 @@ import os
 import time
 import logging
 import argparse
+import xml.etree.ElementTree as ET
 from datetime import datetime, date, timedelta
 from typing import Optional
 
@@ -39,7 +44,7 @@ import requests
 import psycopg2
 from psycopg2.extras import execute_values
 
-from ingesta_10q import TOLERANCIA_CIERRE_DIAS, asegurar_columnas
+from ingesta_10q import TOLERANCIA_CIERRE_DIAS, asegurar_columnas, obtener_ultimo_10q
 from normalizar import normalizar_cik
 from dotenv import load_dotenv
 
@@ -179,6 +184,101 @@ def descargar_companyfacts(cik: str) -> Optional[dict]:
             time.sleep(3)
 
     raise RuntimeError(f"companyfacts de CIK {cik} no disponible tras 3 intentos")
+
+
+def leer_informe_xbrl(contenido: bytes, informe: dict) -> list:
+    """
+    Las cifras de un 10-Q sacadas de su propio XML, con la misma forma que en
+    companyfacts: [(espacio, etiqueta, unidad, dato), ...]. Así el resto del
+    módulo no distingue de dónde vienen.
+
+    Solo cojo los totales de la empresa. Los contextos con segmento (por país,
+    por producto...) los dejo fuera, igual que hace companyfacts.
+    """
+    xbrli = "{http://www.xbrl.org/2003/instance}"
+    raiz = ET.fromstring(contenido)
+
+    contextos = {}
+    for c in raiz.iter(f"{xbrli}context"):
+        if c.find(f"{xbrli}entity/{xbrli}segment") is not None or c.find(f"{xbrli}scenario") is not None:
+            continue
+        periodo = {hijo.tag.replace(xbrli, ""): (hijo.text or "").strip() for hijo in c.find(f"{xbrli}period")}
+        if "instant" in periodo:
+            contextos[c.get("id")] = {"end": periodo["instant"]}
+        elif "endDate" in periodo:
+            contextos[c.get("id")] = {"start": periodo["startDate"], "end": periodo["endDate"]}
+
+    # Las unidades compuestas (dólares por acción) no tienen 'measure' directo y no las uso.
+    unidades = {}
+    for u in raiz.iter(f"{xbrli}unit"):
+        medida = u.find(f"{xbrli}measure")
+        if medida is not None:
+            unidades[u.get("id")] = medida.text.strip().split(":")[-1]
+
+    portada, cifras = {}, []
+    for nodo in raiz:
+        espacio, _, etiqueta = nodo.tag[1:].partition("}")
+        espacio = next((e for e in ("us-gaap", "dei") if f"/{e}/" in espacio), None)
+        if not espacio or not nodo.text:
+            continue
+        if espacio == "dei":
+            portada.setdefault(etiqueta, nodo.text.strip())
+        if nodo.get("contextRef") in contextos and nodo.get("unitRef") in unidades:
+            cifras.append((espacio, etiqueta, unidades[nodo.get("unitRef")],
+                           {**contextos[nodo.get("contextRef")], "val": float(nodo.text)}))
+
+    anio = portada.get("DocumentFiscalYearFocus")
+    comun = {
+        "accn": informe["accession"], "filed": informe["fecha_filing"], "form": "10-Q",
+        "fy": int(anio) if anio else None, "fp": portada.get("DocumentFiscalPeriodFocus"),
+    }
+    return [(espacio, etiqueta, unidad, {**dato, **comun}) for espacio, etiqueta, unidad, dato in cifras]
+
+
+def completar_con_ultimo_10q(facts: dict, cik: str) -> bool:
+    """
+    Si el último 10-Q presentado no está en companyfacts, añado a facts las
+    cifras del propio informe. Devuelvo True si he añadido algo.
+
+    VIRC presentó el suyo el 7-dic-2026 y tres semanas después companyfacts
+    seguía sin él: sin ese trimestre no hay dónde guardar el texto, y sin texto
+    no hay análisis. Cuando la SEC lo añade, sus datos pisan estos (la fila es
+    la misma: empresa y fecha de cierre).
+
+    Si algo falla, aviso y sigo con lo que hay: es un extra, y perder por él
+    los trimestres que sí tengo sería peor.
+    """
+    informe = obtener_ultimo_10q(cik)
+    if not informe or not informe["documento"]:
+        return False
+    publicados = {
+        dato.get("accn")
+        for etiquetas in facts.get("facts", {}).values()
+        for etiqueta in etiquetas.values()
+        for datos in etiqueta.get("units", {}).values()
+        for dato in datos
+    }
+    if informe["accession"] in publicados:
+        return False
+
+    url = (f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{informe['accession'].replace('-', '')}/"
+           f"{informe['documento'].rsplit('.', 1)[0]}_htm.xml")
+    try:
+        time.sleep(PAUSA_ENTRE_REQUESTS)
+        r = requests.get(url, headers=SEC_HEADERS, timeout=30)
+        r.raise_for_status()
+        cifras = leer_informe_xbrl(r.content, informe)
+    except Exception as e:
+        log.warning(f"CIK {cik}: el 10-Q de {informe['fecha_cierre']} no está en companyfacts "
+                    f"y no pude leerlo del informe: {e}")
+        return False
+
+    for espacio, etiqueta, unidad, dato in cifras:
+        (facts.setdefault("facts", {}).setdefault(espacio, {}).setdefault(etiqueta, {})
+         .setdefault("units", {}).setdefault(unidad, []).append(dato))
+    log.info(f"CIK {cik}: el 10-Q de {informe['fecha_cierre']} aún no está en companyfacts; "
+             f"leo {len(cifras)} cifras del propio informe")
+    return bool(cifras)
 
 
 def descargar_sic(cik: str) -> Optional[dict]:
@@ -724,11 +824,13 @@ def empresa_tiene_sic(conn, empresa_id: int) -> bool:
         cur.close()
 
 
-def enriquecer_empresa(conn, empresa_id: int, cik: str, ventana: int) -> str:
+def enriquecer_empresa(conn, empresa_id: int, cik: str, ventana: int, leer_informe: bool = False) -> str:
     """
     Proceso completo para una empresa:
     1. Descargo el SIC (código de sector) si no lo tengo aún
-    2. Descargo el companyfacts de la SEC
+    2. Descargo el companyfacts de la SEC (con leer_informe, si le falta el
+       último 10-Q lo completo con el propio informe: cuesta una o dos
+       peticiones más, así que solo lo pido para las candidatas)
     3. Extraigo los trimestres
     4. Compruebo que el último trimestre es reciente
     5. Si no lo es, la marco como inactiva
@@ -748,6 +850,9 @@ def enriquecer_empresa(conn, empresa_id: int, cik: str, ventana: int) -> str:
     if facts is None:
         marcar_sin_datos(conn, empresa_id, "Sin datos XBRL en la SEC")
         return "sin_xbrl"
+
+    if leer_informe:
+        completar_con_ultimo_10q(facts, cik)
 
     trimestres = construir_trimestres(facts, ventana)
 
@@ -892,7 +997,9 @@ def main():
 
         for i, (empresa_id, cik, ticker, nombre) in enumerate(empresas, 1):
             try:
-                resultado = enriquecer_empresa(conn, empresa_id, cik, args.ventana)
+                resultado = enriquecer_empresa(
+                    conn, empresa_id, cik, args.ventana, leer_informe=bool(args.candidatas or args.cik)
+                )
 
                 # Cuento resultados por tipo
                 tipo = resultado.split(":")[0]

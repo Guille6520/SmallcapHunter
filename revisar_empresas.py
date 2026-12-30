@@ -1,5 +1,5 @@
 """
-revisar_empresas.py — corrige los tickers que cambian y rescata las bajas por error
+revisar_empresas.py — corrige tickers y nombres que cambian y rescata las bajas por error
 
 Contrasta la tabla empresas con la lista oficial de la SEC de quién cotiza hoy:
 
@@ -8,13 +8,15 @@ Contrasta la tabla empresas con la lista oficial de la SEC de quién cotiza hoy:
      precio (o da el de otra empresa) y la Capa 1 deja de evaluarla.
   2. Bajas: una empresa dada de baja no se volvía a mirar nunca. Si cotiza y la
      SEC tiene un trimestre reciente, la reactivo y guardo sus trimestres.
+  3. Nombres: con el nombre pasa lo mismo que con el ticker, y los modelos lo
+     leen al analizar la empresa.
 
 En diciembre de 2026 había 470 empresas dadas de baja por error y 262 activas con
 el ticker antiguo (docs/registro-experimentos.md).
 
 Cómo usarlo:
-  python revisar_empresas.py                 # las dos cosas (unos 20 min)
-  python revisar_empresas.py --solo-tickers  # solo los tickers (segundos)
+  python revisar_empresas.py                 # todo (unos 20 min)
+  python revisar_empresas.py --solo-tickers  # solo tickers y nombres (segundos)
 """
 
 import argparse
@@ -56,13 +58,18 @@ def agrupar_lista(filas: list) -> dict:
     return por_cik
 
 
-def descargar_lista_sec() -> dict:
+def nombres_lista(filas: list) -> dict:
+    """{cik: nombre} de las que cotizan en bolsa."""
+    return {str(cik).zfill(10): nombre for cik, nombre, ticker, bolsa in filas if bolsa in BOLSAS and ticker and nombre}
+
+
+def descargar_lista_sec() -> list:
     r = requests.get(URL_LISTA_SEC, headers=SEC_HEADERS, timeout=30)
     r.raise_for_status()
     filas = r.json()["data"]
     if len(filas) < MINIMO_FILAS_LISTA:
         raise RuntimeError(f"La lista de la SEC trae solo {len(filas)} filas: no la uso")
-    return agrupar_lista(filas)
+    return filas
 
 
 def elegir_ticker(tickers: list):
@@ -96,6 +103,33 @@ def actualizar_tickers(conn, lista: dict) -> int:
             # ultimo_update a null para que el paso de mercado pida ya el precio nuevo
             cur.execute("update empresas set ticker = %s, ultimo_update = null where id = %s", (nuevo, empresa_id))
             log.info(f"Ticker {actual or '(vacío)'} -> {nuevo} (empresa {empresa_id})")
+        conn.commit()
+        return len(cambios)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+
+
+def mismo_nombre(a: str, b: str) -> bool:
+    """Ignora mayúsculas y puntuación: «Eos Energy, Inc.» y «EOS ENERGY INC» son el mismo."""
+    return re.sub(r"[\W_]+", "", (a or "").upper()) == re.sub(r"[\W_]+", "", (b or "").upper())
+
+
+def actualizar_nombres(conn, nombres: dict) -> int:
+    """Pone al día el nombre de las empresas activas que cotizan en bolsa."""
+    cur = conn.cursor()
+    try:
+        cur.execute("select id, cik, nombre from empresas where activa = true")
+        cambios = [
+            (nombres[cik], empresa_id, actual)
+            for empresa_id, cik, actual in cur.fetchall()
+            if cik in nombres and not mismo_nombre(actual, nombres[cik])
+        ]
+        for nuevo, empresa_id, actual in cambios:
+            cur.execute("update empresas set nombre = %s where id = %s", (nuevo, empresa_id))
+            log.info(f"Nombre {actual or '(vacío)'} -> {nuevo} (empresa {empresa_id})")
         conn.commit()
         return len(cambios)
     except Exception:
@@ -156,21 +190,26 @@ def revisar_bajas(conn, lista: dict, ventana: int = 12) -> dict:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Corrige tickers antiguos y rescata bajas por error")
+    parser = argparse.ArgumentParser(description="Corrige tickers y nombres antiguos y rescata bajas por error")
     parser.add_argument("--solo-tickers", action="store_true", help="No revisa las empresas de baja")
     args = parser.parse_args()
 
-    lista = descargar_lista_sec()
+    filas = descargar_lista_sec()
+    lista = agrupar_lista(filas)
     conn = conectar_db()
     try:
         cambiados = actualizar_tickers(conn, lista)
         log.info(f"Tickers actualizados: {cambiados}")
         if args.solo_tickers:
+            log.info(f"Nombres actualizados: {actualizar_nombres(conn, nombres_lista(filas))}")
             return
         asegurar_columnas(conn)
         asegurar_clave_cierre(conn)
         cuenta = revisar_bajas(conn, lista)
         log.info(f"Bajas: {cuenta}")
+        if not conn.closed:
+            # Al final, para que las recién reactivadas también salgan con su nombre de hoy
+            log.info(f"Nombres actualizados: {actualizar_nombres(conn, nombres_lista(filas))}")
         if conn.closed or cuenta["errores"] > cuenta["revisadas"] * MAX_FRACCION_ERRORES:
             raise SystemExit(1)
     finally:

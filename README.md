@@ -15,12 +15,12 @@ Lo construí como inversor, después de más de diez años en los mercados: quer
 ## Qué hace
 
 1. **Datos públicos de la SEC**: compras de insiders (Form 4), métricas trimestrales (XBRL), 10-Q, 8-K y 13D/G.
-2. **Filtros y un score de 0 a 40**, sin modelos: de 11.251 empresas quedan 24 candidatas.
+2. **Filtros y un score de 0 a 40**, sin modelos: de 11.251 empresas quedan 22 candidatas.
 3. **Dos «Detectives» a ciegas** (Claude Haiku 4.5 y Gemini 2.5 Flash, orquestados con LangGraph) escriben una tesis con citas literales. Ninguno ve lo que dice el otro.
 4. **Un verificador que es código, no un modelo**, comprueba que cada cita está en el documento.
 5. **Un Auditor cruzado** (cada modelo revisa al otro) contrasta cifras y afirmaciones y pone un sello: `VERIFICADO` o `CON_AVISOS`.
 
-Hasta hoy: 187 análisis en 64 empresas, 348 llamadas a modelos y unos 3,7 $ de gasto total. Python, PostgreSQL con pgvector, LangGraph, FastAPI, Streamlit, Docker Compose y 409 tests que corren sin red ni claves.
+Hasta hoy: 241 análisis en 78 empresas, 478 llamadas a modelos y unos 4,8 $ de gasto total. Python, PostgreSQL con pgvector, LangGraph, FastAPI, Streamlit, Docker Compose y 417 tests que corren sin red ni claves.
 
 ## Arquitectura
 
