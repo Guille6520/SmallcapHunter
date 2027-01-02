@@ -91,6 +91,11 @@ PAUSA_ENTRE_REQUESTS = 0.13
 MAX_FRACCION_ERRORES = 0.2
 
 
+# Dos cifras del mismo periodo que difieren más que esto (0,5 %) no son un
+# redondeo: la empresa ha rehecho sus cuentas.
+TOLERANCIA_RESTA = 0.005
+
+
 # Mapa de etiquetas XBRL a los campos de mi tabla.
 # La API de la SEC devuelve los datos bajo el namespace us-gaap.
 # Cada etiqueta puede tener múltiples variantes históricas — las fusiono
@@ -388,11 +393,9 @@ def extraer_serie_xbrl(facts: dict, etiquetas: list, es_flujo: bool) -> dict:
     la primera etiqueta que aporta una fecha "gana" esa fecha, y las
     siguientes solo rellenan los huecos que queden.
 
-    Aviso sobre el Q4: la SEC no publica el Q4 por separado en los 10-Q,
-    solo el año completo en el 10-K. Eso significa que para el cuarto
-    trimestre me faltará el dato trimestral de flujo salvo que lo derive
-    restando (FY - Q1 - Q2 - Q3). De momento lo dejo fuera; si el análisis
-    de un sector concreto lo necesita, añado esa resta como paso posterior.
+    Aquí solo salen los trimestres que la empresa publica sueltos. El cuarto
+    casi nunca lo está, y la caja solo lo está en el primero: esos los calculo
+    aparte (ver trimestres_por_resta).
 
     Cuando hay reexpresiones (la SEC republica el mismo periodo tras una
     enmienda), me quedo con la que tiene el 'fy'/'fp' más reciente, que es
@@ -443,6 +446,89 @@ def extraer_serie_xbrl(facts: dict, etiquetas: list, es_flujo: bool) -> dict:
     return serie
 
 
+def _distintos(a: float, b: float) -> bool:
+    return abs(a - b) > TOLERANCIA_RESTA * max(abs(a), abs(b), 1)
+
+
+def _es_dudosa(largo: list, corto: list, cifras: dict, sueltos: list) -> bool:
+    """
+    ¿Mezcla esta resta cuentas hechas con criterios distintos? Pasa cuando la
+    empresa rehace sus cifras, por ejemplo al vender un negocio: el 10-K da el
+    año sin él y el acumulado de nueve meses todavía lo incluye.
+
+    largo y corto son los datos presentados de cada acumulado, por orden de
+    presentación; cifras, todos los de esa etiqueta por periodo; sueltos, los
+    trimestres publicados que caben en el corto.
+    """
+    cambia_largo = any(_distintos(d["val"], largo[-1]["val"]) for d in largo)
+    cambia_corto = any(_distintos(d["val"], corto[-1]["val"]) for d in corto)
+    presentado = largo[0]["filed"]
+    corto_posterior = corto[-1]["filed"] > presentado
+
+    # Si se han rehecho los dos, los últimos valores vuelven a ser comparables.
+    if (cambia_largo or cambia_corto) and not (cambia_largo and cambia_corto and corto_posterior):
+        return True
+
+    # ¿El informe que trae el acumulado largo corrige cifras de años anteriores?
+    # Entonces ese acumulado también va con el criterio nuevo, y el corto no.
+    if not (cambia_largo or cambia_corto or corto_posterior):
+        for datos in cifras.values():
+            antes = [d["val"] for d in datos if d["filed"] < presentado]
+            ahora = [d["val"] for d in datos if d["filed"] == presentado]
+            if antes and ahora and _distintos(antes[-1], ahora[-1]):
+                return True
+
+    # Los trimestres publicados tienen que sumar el acumulado del que resto.
+    completos = len(sueltos) == round(_duracion_dias(corto[-1]) / 91)
+    return completos and _distintos(sum(sueltos), corto[-1]["val"])
+
+
+def trimestres_por_resta(facts: dict, etiquetas: list, solo_cuarto: bool) -> dict:
+    """
+    Los trimestres que la empresa no publica sueltos, restando acumulados del
+    mismo año: el cuarto es el año del 10-K menos los nueve meses del 10-Q de
+    septiembre. Con la caja pasa en todos menos en el primero, porque los 10-Q
+    solo dan lo que va de año (solo_cuarto=False los calcula todos).
+
+    Devuelvo {fecha_fin: dato}, con la forma que tienen en companyfacts. Un
+    None es una resta que no me creo (ver _es_dudosa): prefiero el hueco a una
+    cifra inventada. Tampoco pruebo entonces con otra etiqueta, porque la duda
+    es sobre las cuentas de la empresa, no sobre el nombre del dato.
+    """
+    us_gaap = facts.get("facts", {}).get("us-gaap", {})
+    minimo = 340 if solo_cuarto else 170
+    resultado = {}
+
+    for etiqueta in etiquetas:
+        cifras = {}
+        for d in us_gaap.get(etiqueta, {}).get("units", {}).get("USD", []):
+            if d.get("form") in ("10-Q", "10-K") and d.get("filed") and _duracion_dias(d):
+                cifras.setdefault((d["start"], d["end"]), []).append(d)
+        for datos in cifras.values():
+            datos.sort(key=lambda d: d["filed"])
+
+        for (inicio, fin), largo in cifras.items():
+            dias = _duracion_dias(largo[0])
+            if fin in resultado or not minimo <= dias <= 380:
+                continue
+            corto = next((datos for (i, _), datos in cifras.items()
+                          if i == inicio and _duracion_dias(datos[0]) >= 80
+                          and 80 <= dias - _duracion_dias(datos[0]) <= 100), None)
+            if not corto:
+                continue
+
+            fin_corto = corto[0]["end"]
+            sueltos = [datos[-1]["val"] for (i, f), datos in cifras.items()
+                       if _es_trimestral(datos[0]) and inicio <= i and f <= fin_corto]
+            if _es_dudosa(largo, corto, cifras, sueltos):
+                resultado[fin] = None
+                continue
+            empieza = date.fromisoformat(fin_corto) + timedelta(days=1)
+            resultado[fin] = {**largo[0], "start": empieza.isoformat(),
+                              "val": largo[-1]["val"] - corto[-1]["val"]}
+    return resultado
+
+
 def fecha_a_trimestre(fecha_str: str) -> tuple:
     """
     Convierte una fecha de fin de trimestre al año y trimestre fiscal.
@@ -488,20 +574,27 @@ def etiquetas_fiscales(facts: dict, etiquetas: list) -> dict:
 
     Si ni el primero es el suyo (salió a bolsa después), llega un año tarde o
     más: le resto esos años.
+
+    El cierre del año es el del cuarto trimestre, aunque nadie lo publique
+    suelto: lo saco de los datos anuales del 10-K.
     """
     us_gaap = facts.get("facts", {}).get("us-gaap", {})
     primeros = {}
     for etiqueta in etiquetas:
         for d in us_gaap.get(etiqueta, {}).get("units", {}).get("USD", []):
-            if d.get("form") not in ("10-Q", "10-K") or not _es_trimestral(d):
+            anual = (_duracion_dias(d) or 0) >= 340
+            if d.get("form") not in ("10-Q", "10-K") or not (anual or _es_trimestral(d)):
                 continue
-            previo = primeros.get(d["end"])
+            previo = primeros.get((anual, d["end"]))
             if previo is None or (d.get("filed") or "9999") < (previo.get("filed") or "9999"):
-                primeros[d["end"]] = d
+                primeros[(anual, d["end"])] = d
 
     resultado = {}
-    for fin, d in primeros.items():
-        trimestre = {"Q1": 1, "Q2": 2, "Q3": 3, "Q4": 4}.get(d.get("fp"))
+    # Primero los trimestrales: si un cierre tiene etiqueta propia, manda esa.
+    for (anual, fin), d in sorted(primeros.items(), key=lambda x: x[0]):
+        if fin in resultado:
+            continue
+        trimestre = ({"FY": 4} if anual else {"Q1": 1, "Q2": 2, "Q3": 3, "Q4": 4}).get(d.get("fp"))
         if not d.get("fy") or not trimestre:
             continue
         retraso = 0
@@ -509,6 +602,10 @@ def etiquetas_fiscales(facts: dict, etiquetas: list) -> dict:
             retraso = round((date.fromisoformat(d["filed"]) - date.fromisoformat(fin)).days / 365)
         resultado[fin] = (d["fy"] - retraso, trimestre)
     return resultado
+
+
+def _hay_cierre_cerca(serie: dict, fin: str) -> bool:
+    return any(abs((date.fromisoformat(f) - date.fromisoformat(fin)).days) <= TOLERANCIA_CIERRE_DIAS for f in serie)
 
 
 def _sin_cierres_repetidos(serie: dict) -> list:
@@ -533,7 +630,8 @@ def construir_trimestres(facts: dict, ventana: int) -> list:
     Solo devuelvo los últimos N trimestres (ventana).
 
     La lógica:
-    1. Extraigo la serie de cada métrica XBRL (etiquetas ya fusionadas)
+    1. Extraigo la serie de cada métrica XBRL (etiquetas ya fusionadas) y le
+       añado los trimestres que se pueden calcular restando acumulados
     2. Las fechas de fin de trimestre del revenue son la referencia
     3. Para cada fecha, construyo una fila con todos los valores
     """
@@ -547,6 +645,12 @@ def construir_trimestres(facts: dict, ventana: int) -> list:
         series[campo] = extraer_serie_xbrl(
             facts, etiquetas, es_flujo=(campo in campos_flujo)
         )
+        if campo in campos_flujo:
+            calculados = trimestres_por_resta(facts, etiquetas, solo_cuarto=(campo != "operating_cash_flow"))
+            for fin, dato in calculados.items():
+                # Unas ventas negativas no existen: son dos acumulados que no casan.
+                if dato and (campo != "revenue" or dato["val"] > 0) and not _hay_cierre_cerca(series[campo], fin):
+                    series[campo][fin] = dato
 
     # Las fechas de fin de periodo del revenue son la referencia.
     # Si no hay revenue trimestral, la empresa no me sirve para el análisis.

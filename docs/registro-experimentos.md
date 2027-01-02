@@ -559,6 +559,33 @@ De los trimestres nuevos, **9.679 eran huecos en medio de la serie, en 3.131 emp
 
 ---
 
+## El cuarto trimestre y la caja que faltaban (31 dic)
+
+**Qué probé.** La SEC casi nunca tiene el cuarto trimestre suelto: el 10-K da el año entero. Con la caja es peor, porque los 10-Q solo publican lo que va de año. Como solo guardo periodos de unos 90 días, perdía las dos cosas. Probé a calcularlos restando acumulados (el año menos nueve meses, los nueve menos los seis...).
+
+**Qué esperaba.** Perder algún salto entre trimestres en la aceleración de ventas, y poco más.
+
+**Qué pasó.** El hueco era mayor. En las 115 empresas puntuadas, **600 de los 623 datos de caja eran de primeros trimestres**. El punto que dice premiar la mejora de los últimos cuatro trimestres comparaba, casi siempre, un primer trimestre con el de tres años antes.
+
+La resta directa fallaba en el 15 % de los cuartos trimestres que sí están publicados, casi siempre en empresas que habían rehecho sus cuentas: el año va ya con el criterio nuevo y los nueve meses con el antiguo. Al descartar esos casos **acierta en 1.634 de 1.646 (99,3 %)** y deja 247 sin calcular.
+
+Después lo pasé por el histórico (compras de tres o más directivos desde 2018, empresas de 50 a 2.000 M$), usando en cada fecha solo las restas que ya se podían hacer. Exceso mediano frente al IWM de las que llegan a 25 puntos:
+
+| | Score actual | Con el cuarto trimestre | Con eso y la caja |
+|---|---|---|---|
+| 12 meses | -10 % (162 casos) | -9 % (174) | -5 % (256) |
+| 24 meses | -21 % (118) | -20 % (129) | -14 % (208) |
+
+Parece una mejora, pero no se distingue del azar: las empresas que entran rinden igual que las que salen (p = 0,94 y 0,91). Ninguna de las tres versiones bate al índice.
+
+**Qué decidí.** Corregirlo porque el score no medía lo que dice, no porque elija mejor. `enriquecedor_xbrl.py` calcula los trimestres que faltan y, si la resta es dudosa, deja el hueco. La fórmula del score no cambia.
+
+**Resultado.** Todavía no está aplicado a la base. Con los datos del 31 de diciembre, las candidatas pasarían de 22 a 29: siguen 11, salen 11 y entran 18.
+
+**Coste.** Que la mitad de la lista cambie al completar los datos dice que el score es frágil. Hay que recargar los trimestres de todas las empresas, volver a analizar las candidatas nuevas y empezar otra vez la comparación entre la V1 y la V2. Y las empresas que rehacen sus cuentas siguen con huecos.
+
+---
+
 ## Lo que todavía no sé
 
 Cada pregunta tiene una forma de medirla.

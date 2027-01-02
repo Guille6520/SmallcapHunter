@@ -20,7 +20,7 @@ Lo construí como inversor, después de más de diez años en los mercados: quer
 4. **Un verificador que es código, no un modelo**, comprueba que cada cita está en el documento.
 5. **Un Auditor cruzado** (cada modelo revisa al otro) contrasta cifras y afirmaciones y pone un sello: `VERIFICADO` o `CON_AVISOS`.
 
-Hasta hoy: 241 análisis en 78 empresas, 478 llamadas a modelos y unos 4,8 $ de gasto total. Python, PostgreSQL con pgvector, LangGraph, FastAPI, Streamlit, Docker Compose y 417 tests que corren sin red ni claves.
+Hasta hoy: 241 análisis en 78 empresas, 478 llamadas a modelos y unos 4,8 $ de gasto total. Python, PostgreSQL con pgvector, LangGraph, FastAPI, Streamlit, Docker Compose y 429 tests que corren sin red ni claves.
 
 ## Arquitectura
 
