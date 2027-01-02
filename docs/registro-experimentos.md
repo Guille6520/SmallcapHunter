@@ -555,7 +555,11 @@ De los trimestres nuevos, **9.679 eran huecos en medio de la serie, en 3.131 emp
 
 **Resultado.** VIRC ya tiene su trimestre y su texto, pero su score baja de 28 a 22 y deja de ser candidata: con octubre dentro, las ventas ya no aceleran. A GSHD le pasa lo mismo con el informe de septiembre (de 25 a 21), que sí estaba en `companyfacts` y solo faltaba cargar. Las candidatas pasan de 24 a **22**.
 
-**Coste.** Una o dos peticiones más a la SEC por candidata atrasada. En la pasada completa no lo hago con las demás activas. Y queda una duda: el score compara cada trimestre con el anterior, así que en un negocio estacional como el de VIRC (muebles escolares, que se venden en verano) puede confundir la temporada con un cambio de ritmo.
+**Coste.** Una o dos peticiones más a la SEC por candidata atrasada. En la pasada completa no lo hago con las demás activas.
+
+**Una suposición que no se cumplió (31 dic).** VIRC vende muebles escolares, sobre todo en verano, y el score compara cada trimestre con el anterior. Supuse que la caída a 22 puntos venía de la temporada y no del negocio. Para comprobarlo recalculé el score comparando cada trimestre con el mismo del año anterior. El diagnóstico fue que no: las ventas de VIRC también bajan así (-9 %, -5 % y -2 % en los tres últimos trimestres) y se quedaría en 20 puntos, por debajo del corte de 25.
+
+La temporada sí influye en el score de los negocios estacionales, y comparar con el año anterior lo corrige en buena parte. Pero en el histórico esa versión no elige mejor, así que dejé la fórmula como estaba.
 
 ---
 
